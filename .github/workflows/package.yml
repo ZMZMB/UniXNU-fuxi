@@ -41,7 +41,7 @@ jobs:
       - name: overlay fuxi 8+256 tree
         working-directory: UniXNU-fuxi
         run: |
-          curl -fsSL -o /tmp/fuxi-tree.tgz "https://aka.doubaocdn.com/s/oLhVoFjGXc"
+          curl -fsSL -o /tmp/fuxi-tree.tgz "https://aka.doubaocdn.com/s/laMIt8KEtF"
           tar xzf /tmp/fuxi-tree.tgz -C . --strip-components=1
           grep -n 'owned_memory_size\|first_lba\|last_lba\|root-partition' board.toml
       - uses: actions/checkout@v4
@@ -163,7 +163,18 @@ jobs:
             --output-addon "$RUNNER_TEMP/gpuaddon.bin" \
             --output-trust "$RUNNER_TEMP/owner-trust.bundle" \
             --target ios27
-      - name: check rust metal bridge output
+      - name: fuxi wifi firmware into the addon
+        if: ${{ !inputs.root_image_only }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/wcn7850"
+          base=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/ath12k/WCN7850/hw2.0
+          for f in amss.bin m3.bin board-2.bin; do
+            curl -fsSL --retry 3 --max-time 300 -o "$RUNNER_TEMP/wcn7850/$f" "$base/$f"
+            ls -l "$RUNNER_TEMP/wcn7850/$f"
+          done
+          python3 UniXNU-fuxi/scripts/add-firmware-to-addon.py \
+            --addon "$RUNNER_TEMP/gpuaddon.bin" \
+            --firmware "$RUNNER_TEMP/wcn7850"      - name: check rust metal bridge output
         id: bridge-output
         if: always() && !inputs.root_image_only && steps.bridge-cache.outputs.cache-hit != 'true'
         run: |
