@@ -194,17 +194,17 @@ confirm_args = ["data-reset=1", "data-reset=2"]
 [payload.adt]
 # Supply the board's identity seed through --unique-chip-id.
 unique_chip_id = "required"
-owned_memory_size = 0x200000000
+owned_memory_size = 0x13FE00000
 packed_data_ramdisk = true
 persistent_data = true
 
 [userdata]
-# Dedicated 140 GiB "unixnu" GPT partition (sda33, 4096-byte LBAs) carved at the
-# tail of LUN 0 (124331008 sectors) on 512 GB Xiaomi 13 (fuxi) for ~15.5 GiB
-# read-only root + 119 GiB (127.78 GB -> 128 GB in Settings) persistent APFS Data
-# + 1 GiB log reserve, keeping Android's userdata (sda32, 3110976..87630591) separate.
-first_lba = 87630592
-last_lba = 124331002
+# Dedicated 80 GiB "unixnu" GPT partition (sda33, 4096-byte LBAs) already carved on
+# this 8 GB + 256 GB Xiaomi 13 (fuxi, LUN 0 = 61850624 sectors, 40879099..61850618),
+# sized for the ~15.5 GiB read-only root plus a persistent APFS Data seed that fits,
+# keeping Android's userdata (sda32, 3110976..40879098) separate.
+first_lba = 40879099
+last_lba = 61850618
 lba_bytes = 4096
 
 [adt.chosen.u32]
