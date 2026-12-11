@@ -210,6 +210,7 @@ kernel_args = [
   "cpufreq-boost=1",
   "bluetooth=1",
   "appsync=1",
+  "thid_should_crash=0",
 ]
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 
