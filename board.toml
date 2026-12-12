@@ -203,7 +203,6 @@ kernel_args = [
   "thermal=1",
   # thermal-ms=200 and cpufreq-boost-max-c=75 dropped: match driver defaults, keeping headroom for optional usb_debug
   "cpufreq=4",
-  "cpufreq-boost=1",
   "bluetooth=1",
   "appsync=1",
   "thid_should_crash=0",
@@ -213,6 +212,7 @@ kernel_args = [
   "fuxi-ipa-hs=1",
   "fuxi-ipa-data=1",
   "sheng-bb-lpm=2",
+  "fuxi-no-appleid-fix=1",
 ]
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 
