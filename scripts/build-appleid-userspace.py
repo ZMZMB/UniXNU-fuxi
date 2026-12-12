@@ -136,8 +136,8 @@ def main():
                 '--lib-dir', '/private/var/ngpu/fp-engines',
                 '--adi-dir', '/private/var/db/fuxi-adi',
             ],
-            'RunAtLoad': True,
-            'KeepAlive': True,
+            'RunAtLoad': False,
+            'KeepAlive': False,
             'ThrottleInterval': 5,
             'UserName': 'root',
         }
