@@ -208,7 +208,6 @@ kernel_args = [
   "thid_should_crash=0",
   "fuxi-modem=1",
   "fuxi-ipa-hw=1",
-  "fuxi-ipa-smp2p=1",
   "fuxi-ipa-hs=1",
   "fuxi-ipa-data=1",
   "sheng-bb-lpm=2",
