@@ -1004,10 +1004,11 @@ def main():
             env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)),
             check=True,
         )
-        if args.wifi:
+        wifi_userspace_script = device / 'scripts/build-wifi-userspace.py'
+        if args.wifi and wifi_userspace_script.is_file():
             wifi_dir = work / 'wifi'
             subprocess.run(
-                [sys.executable, str(device / 'scripts/build-wifi-userspace.py'),
+                [sys.executable, str(wifi_userspace_script),
                  str(wifi_dir), args.target, '--unixnu', str(unixnu)],
                 cwd=device,
                 check=True,
@@ -1038,6 +1039,8 @@ def main():
                 check=True,
             )
             candidate_addon = combined_addon
+        elif args.wifi and not wifi_userspace_script.is_file():
+            print(f"[skip] build-wifi-userspace.py not found at {wifi_userspace_script}, skipping WiFi userspace bundle")
         hashes = mod.addon_hashes(candidate_addon, work / 'addon')
         if not hashes:
             raise SystemExit('No verified executable CDHashes extracted from GPU addon')
