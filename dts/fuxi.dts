@@ -10,6 +10,25 @@
     qcom,msm-id = <0x207 0x20000 0x207 0x10000 0x218 0x20000 0x218 0x10000>;
     qcom,board-id = <0x10008 0x0>;
 
+    // Export the radio before launchd evaluates wifid's device-tree condition (com.apple.wifid.plist
+    // _LimitLoadToDeviceTree = wlan, ...), as UniXNU-sheng's sheng.dts does. WifiProbe owns the PCIe
+    // resources and fills local-mac-address at runtime.
+    wlan {
+        compatible = "qcom,wcn7850";
+        unixnu,adt-name = "wlan";
+        status = "okay";
+    };
+
+    // round 73: bluetoothd / BlueTool launchd jobs are limited to the "bluetooth" device-tree node (as sheng.dts).
+    bluetooth {
+        device_type = "bluetooth";
+        compatible = "qcom,wcn7850-bt";
+        unixnu,adt-name = "bluetooth";
+        transport-encoding = <1>;
+        transport-speed = <3200000>;
+        status = "okay";
+    };
+
     memory@80000000 {
         device_type = "memory";
         // 8 GB fuxi (this device): the only contiguous high DRAM bank is
