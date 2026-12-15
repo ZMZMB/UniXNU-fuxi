@@ -885,6 +885,17 @@ def main():
     parser.add_argument('--os', default='ios-27.0.1-24A446-v57ap', help='OS profile name for launchd.plist extraction when --wifi is set')
     parser.add_argument('--os-launchd-plist', type=Path, default=None, help='Cached original System/Library/xpc/launchd.plist path')
     parser.add_argument('--keep-dmg', action='store_true', help='Keep downloaded OS DMG after extracting launchd.plist')
+    # Compatibility with ZMZMB CI workflow (ignored by this Kerfand-derived build)
+    parser.add_argument('--audio', action='store_true', help='(compat) Bundle audio HAL')
+    parser.add_argument('--bluetooth', action='store_true', help='(compat) Bundle Bluetooth runtime')
+    parser.add_argument('--appsync', action='store_true', help='(compat) Bundle AppStore appsync')
+    parser.add_argument('--appleid', action='store_true', help='(compat) Bundle Apple ID / iCloud login support')
+    parser.add_argument('--os-bluetoothd', type=Path, default=None, help='(compat) Path to bluetoothd binary')
+    parser.add_argument('--os-bt-audio-plugin', type=Path, default=None, help='(compat) Path to BTAudioHALPlugin.driver')
+    parser.add_argument('--os-appsync-root', type=Path, default=None, help='(compat) Path to appsync root dir')
+    parser.add_argument('--absinthe-relay', default=None, help='(compat) Mac Lan Absinthe relay host[:port]')
+    parser.add_argument('--fpengine-bin', type=Path, default=None, help='(compat) Built fuxi-fpengine binary path')
+    parser.add_argument('--fp-engines-dir', type=Path, default=None, help='(compat) Extracted fp-engines dir')
     args = parser.parse_args()
 
     device = Path(__file__).resolve().parents[1]
