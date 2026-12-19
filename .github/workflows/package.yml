@@ -88,26 +88,42 @@ jobs:
           # same submodule bases but never applied those patches, so symbols and build
           # lists the patches add (armcpu_sample, native_legacy_anim, discard_uncommitted
           # in the metal-bridge PATCHES list, ...) are missing at compile/link time.
+          # Mirrors one() of scripts/apply-upstream-patches.sh: a module directory
+          # that is missing (Ath12kWifi is a plain repo, not a UniXNU submodule) is
+          # cloned at the patch baseline first; components.py then resolves it
+          # in-tree (origin "base") and the build compiles the patched sources.
           apply_patch() {
-            local name=$1 dir=$2 patch base actual
-            patch="$(pwd)/upstream-patches/${name}.patch"
+            local name=$1 dir=$2 url base actual
+            local patch="$(pwd)/upstream-patches/${name}.patch"
+            url=$(sed -n '1s/.*against \([^ ]*\) @.*/\1/p' "$patch")
             base=$(sed -n '1s/.* @ \([0-9a-f]\{40\}\).*/\1/p' "$patch")
             echo "== $name -> $dir @ $base"
-            test -e "$dir/.git"
+            if [ ! -e "$dir/.git" ]; then
+              echo "   clone $url"
+              git clone -q "$url" "$dir"
+            fi
             actual=$(git -C "$dir" rev-parse HEAD)
             if [ "$actual" != "$base" ]; then
-              echo "checkout $dir $actual -> $base"
+              echo "   checkout $actual -> $base"
+              git -C "$dir" cat-file -e "$base^{commit}" 2>/dev/null \
+                || git -C "$dir" fetch -q "$url" "$base"
               git -C "$dir" checkout -q "$base"
             fi
             git -C "$dir" apply --whitespace=nowarn "$patch"
             echo "   patched"
           }
           pin_only() {
-            local name=$1 dir=$2 base=$3 actual
+            local name=$1 dir=$2 base=$3 url actual
+            url="https://github.com/UniXNU/${name}.git"
             echo "== pin $name -> $dir @ $base"
-            test -e "$dir/.git"
+            if [ ! -e "$dir/.git" ]; then
+              echo "   clone $url"
+              git clone -q "$url" "$dir"
+            fi
             actual=$(git -C "$dir" rev-parse HEAD)
             if [ "$actual" != "$base" ]; then
+              git -C "$dir" cat-file -e "$base^{commit}" 2>/dev/null \
+                || git -C "$dir" fetch -q "$url" "$base"
               git -C "$dir" checkout -q "$base"
             fi
           }
@@ -148,6 +164,8 @@ jobs:
           grep -q native_legacy_anim ../UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
           grep -q discard_uncommitted ../UniXNU/drivers/AdrenoMetal/bridge/NativeMetalObjects.rs
           grep -q 0090-discard-uncommitted-queue-reservations.patch ../UniXNU/scripts/build-adreno-metal-bridge.py
+          grep -q ath12k-no-11d-scan ../UniXNU/drivers/Ath12kWifi/tools/apply-ath12k-patches.py
+          test -f ../UniXNU/drivers/Ath12kWifi/include/nw_abi.h
           echo "upstream driver patches ready"
 
       - name: tools
