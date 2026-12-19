@@ -89,7 +89,6 @@ jobs:
           # upstream-patches/*.patch. Actions inits those submodules at the same
           # bases but never applied the patches, so symbols they add
           # (armcpu_sample, native_legacy_anim, ...) are undefined at kernel link.
-          # The submodule SHAs already match the patch bases; apply in place.
           apply_patch() {
             local name=$1 dir=$2 patch base actual
             patch="$(pwd)/upstream-patches/${name}.patch"
@@ -102,7 +101,8 @@ jobs:
               git -C "$dir" checkout -q "$base"
             fi
             git -C "$dir" apply --whitespace=nowarn "$patch"
-            echo "   patched"}
+            echo "   patched"
+          }
           apply_patch ArmCpu ../UniXNU/drivers/ArmCpu
           apply_patch GopFramebuffer ../UniXNU/drivers/GopFramebuffer
           apply_patch Adreno740 ../UniXNU/drivers/Adreno740
