@@ -84,11 +84,10 @@ jobs:
         working-directory: UniXNU-fuxi
         run: |
           set -euo pipefail
-          # Local builds run scripts/apply-upstream-patches.sh so every UniXNU
-          # driver submodule sits at its patch base and carries the matching
-          # upstream-patches/*.patch. Actions inits those submodules at the same
-          # bases but never applied the patches, so symbols they add
-          # (armcpu_sample, native_legacy_anim, ...) are undefined at kernel link.
+          # Local builds run scripts/apply-upstream-patches.sh. Actions checks out the
+          # same submodule bases but never applied those patches, so symbols and build
+          # lists the patches add (armcpu_sample, native_legacy_anim, discard_uncommitted
+          # in the metal-bridge PATCHES list, ...) are missing at compile/link time.
           apply_patch() {
             local name=$1 dir=$2 patch base actual
             patch="$(pwd)/upstream-patches/${name}.patch"
@@ -103,12 +102,36 @@ jobs:
             git -C "$dir" apply --whitespace=nowarn "$patch"
             echo "   patched"
           }
+          pin_only() {
+            local name=$1 dir=$2 base=$3 actual
+            echo "== pin $name -> $dir @ $base"
+            test -e "$dir/.git"
+            actual=$(git -C "$dir" rev-parse HEAD)
+            if [ "$actual" != "$base" ]; then
+              git -C "$dir" checkout -q "$base"
+            fi
+          }
           apply_patch ArmCpu ../UniXNU/drivers/ArmCpu
           apply_patch GopFramebuffer ../UniXNU/drivers/GopFramebuffer
           apply_patch Adreno740 ../UniXNU/drivers/Adreno740
           apply_patch AdrenoMetal ../UniXNU/drivers/AdrenoMetal
           apply_patch SoftwareAES ../UniXNU/drivers/SoftwareAES
+          apply_patch Ath12kWifi ../UniXNU/drivers/Ath12kWifi
           apply_patch XnuPrelink ../UniXNU/kits/XnuPrelink
+          # Same pins as scripts/apply-upstream-patches.sh (no patch content).
+          pin_only DarwinBoot ../UniXNU/drivers/DarwinBoot f4fda8138f421dad6c85c7911505c74f37c83478
+          pin_only RamBlock ../UniXNU/drivers/RamBlock 847e7207056bd9d2b93543b43cc272fdf6ebf57d
+          # UniXNU.patch is based on Kerfand/UniXNU@d66ba90; Actions has Mrioosts/UniXNU.
+          # Script hunks apply cleanly; components.toml is already at the patched revision.
+          # Most important: build-adreno-metal-bridge.py must list 0090..0098 so
+          # AdrenoMetal.patch's discard_uncommitted() call can compile.
+          if ! grep -q discard_uncommitted ../UniXNU/scripts/build-adreno-metal-bridge.py; then
+            git -C ../UniXNU apply --whitespace=nowarn \
+              --include='scripts/build-adreno-metal-bridge.py' \
+              --include='scripts/build-xnu-4k-baseline.sh' \
+              --include='scripts/prepare-xnu-source.py' \
+              "$(pwd)/upstream-patches/UniXNU.patch"
+          fi
           # QcomDwc3 is not a UniXNU submodule; clone the pinned source + patch.
           base=f5edd26d8c539a4faff2c6de151ba4a3c8796bde
           if [ ! -d drivers/QcomDwc3 ]; then
@@ -120,9 +143,11 @@ jobs:
             touch drivers/QcomDwc3/.qcomdwc3-patched
           fi
           test -f drivers/QcomDwc3/QcomDwc3.cpp
-          # Fail fast if the two symbols the kernel link needs are still missing.
+          # Fail fast if the symbols / build-list entries the compile needs are missing.
           grep -q armcpu_sample ../UniXNU/drivers/ArmCpu/ArmCpu.cpp
           grep -q native_legacy_anim ../UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+          grep -q discard_uncommitted ../UniXNU/drivers/AdrenoMetal/bridge/NativeMetalObjects.rs
+          grep -q 0090-discard-uncommitted-queue-reservations.patch ../UniXNU/scripts/build-adreno-metal-bridge.py
           echo "upstream driver patches ready"
 
       - name: tools
