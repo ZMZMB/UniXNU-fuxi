@@ -30,6 +30,17 @@
 | 移动数据 | ❌ | 无法注册网络 |
 
 ✅ 可工作 · ⚠️ 不完全工作 · ❌ 不工作
+
+### 8+256G 适配说明（小米 13 fuxi 8GB+256GB）
+
+本 fork 面向 **8 GB RAM + 256 GB 存储**的小米 13。硬件与内存/分区的权威配置以 [`board.toml`](board.toml) 为准：
+
+- **内存**：`[payload.adt] owned_memory_size = 0x13FE00000`（高位连续约 5 GiB 窗口）。下方旧版状态描述里出现的 “8 GiB 窗口” 是早期文档遗留，实际取值以 `board.toml` 为准。
+- **分区**：`[userdata]` 使用独立的 **`unixnu` GPT 分区**（`first_lba=40879099`、`last_lba=61850618`、`lba_bytes=4096`，共 **80 GiB**），与安卓 `userdata` 隔离；root 镜像约占 15.5 GiB，其余留给持久化 Data。下方状态行里的 “140 GiB unixnu / 119 GiB Data” 同为早期文档遗留——**119 GiB 无法放进 80 GiB 分区**。
+- **Data 种子（本适配的核心）**：构建时不再用固定的 `--gib 119`，改用 `--auto --userdata-bytes 0x140000000`（即 80 GiB）。上游 `seed-data-grow.py --auto` 会扣掉 root 镜像、4 MiB guard、1 GiB log reserve 后再留 1 GiB 余量，本机型算出约 **62 GiB** 的 Data 卷（设置中约 66 GB）。内核会拒绝 store 窗口放不进真实分区的种子，因此为小容量机构建的镜像不会被误刷到大种子上。
+- **构建脚本**：`scripts/prepare-fuxi-data-seed.py` 已支持 `--auto` / `--userdata-bytes` / `--reserve-mib`，默认行为与旧 `--gib` 完全兼容。
+- **刷机**：首次把 root 镜像刷入独立 `unixnu` 分区，日常 `fastboot boot boot.img` 纯内存启动；`data-persist=2` 让 Data 跨重启保留。刷机前请备份，首次安装会清空该分区。
+
   - ✅ **UEFI 与内存窗口**：`SimpleFbDxe`（1080×2400×32）+ `UniXNU` + `DarwinBoot`（PoC 清缓存）+ `FuxiPayloadRamDiskDxe`，在高位连续 9 GiB DRAM（`0x8c0000000..0xb00000000`）划出 **8 GiB** 窗口（`0x8c0004000..0xac0004000`，距首个高位保留区留 926 MiB 余量）。
   - ✅ **内核、CPUFreq、调度与温控**：SM8550 3+4+1 Prime X3 8 核调度、GPU 渲染线程绑核 CPU 7、2-stage Gold WFI parking、EPSS 三域 CPU/L3/LPDDR5X 动态调频、TSENS v2 + LMh 温控、原生 ARM64e PAC、47 位用户态 4 级页表（`T0SZ_USER=17`）、8 GiB Shared Region、4 KiB 内核上的 16 KiB `dyld` chained-fixup 拼页、16-bit ASID、`BOOTSTRAP_TABLE_SIZE=34` 页，以及 V57AP AMFI / Sandbox / APFS / IOGPU / CoreCrypto 符号绑定与 `CASecureIndicatorLayer` text-fixup。
   - ✅ **存储、持久化 Data 与全部内置 App**：`ShengUfs`（`ufshc@1d84000` + `apps-smmu@15000000` stream `0x60` VA64 bypass）从独立 **140 GiB** `unixnu` GPT 分区（`sda33`，与安卓 `userdata` 隔离）完成 RSA-3072 + ARV 校验挂载 `Rave24A46.V57OS` 与 `Rave24A46.V57SystemCryptex`；`NativeRamBlock` 抢占 `disk0` 挂载 **119 GiB（设置中精确显示 `128 GB`）** 持久化写回 UFS `Data` 卷（`data-persist=2`），通过 `owner-staged-apps=1` 恢复全部系统内置 App。
@@ -114,11 +125,14 @@ static=$(python3 ../UniXNU/unixnu ipsw fetch --os ios-27.0.1-24A446-v57ap -D . S
 systemos=$(python3 ../UniXNU/unixnu ipsw fetch --os ios-27.0.1-24A446-v57ap -D . "Cryptex1,SystemTrustCache" | tail -n 1)
 python3 ../UniXNU/scripts/bundle-ipsw-trust.py /tmp/apple-trust.bundle "$static" "$systemos"
 
-# 2. 生成 119 GiB（127.78 GB，设置显示 128 GB）持久化稀疏 APFS Data seed 并绑定其卷 UUID 到 configs/fuxi_defconfig
+# 2. 生成持久化稀疏 APFS Data seed 并绑定其卷 UUID 到 configs/fuxi_defconfig
+#    8+256G 版本走独立的 80 GiB unixnu 分区：用 --auto 让 seed-data-grow.py 按真实分区
+#    扣掉 root 镜像、4 MiB guard、1 GiB log reserve 后自动算 Data 卷（本机型约 62 GiB）。
+#    --userdata-bytes 0x140000000 = 80 GiB 分区大小，避免依赖 fastboot 读到安卓 userdata。
 python3 scripts/prepare-fuxi-data-seed.py \
   --os ios-27.0.1-24A446-v57ap \
   --output /tmp/fuxi-data.dbr \
-  --gib 119 \
+  --auto --userdata-bytes 0x140000000 \
   --reuse \
   --skip-setup \
   --update-defconfig configs/fuxi_defconfig

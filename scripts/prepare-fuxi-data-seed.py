@@ -5,6 +5,13 @@ Supports both small volatile RAM seeds (--mib <= 2048) and large persistent UFS 
 (--gib 3..1024, grown via UniXNU/scripts/seed-data-grow.py so only nonzero 4 KiB pages are
 packed). With --reuse, an existing cached seed at --output is preserved byte-for-byte so its
 seedHash and APFS volume UUID stay stable across kernel rebuilds.
+
+For devices shipped with different NAND capacities (e.g. Xiaomi 13 128/256/512 GB), use
+--auto instead of a fixed --gib: it forwards to seed-data-grow.py --auto, which sizes the Data
+volume from the actual userdata partition (via fastboot, or --userdata-bytes) minus the root
+image and a safety reserve, so the same tree adapts to every capacity. The kernel rejects a
+seed whose store window does not fit the real partition, so a larger image cannot damage a
+smaller device.
 """
 import argparse
 import hashlib
@@ -63,20 +70,26 @@ def main() -> None:
     parser.add_argument('--report', type=Path, help='Optional JSON report output path')
     parser.add_argument('--mib', type=int, help='Logical APFS Data volume size in MiB (64..2048 for volatile RAM)')
     parser.add_argument('--gib', type=int, help='Logical APFS Data volume size in GiB (3..1024 for persistent UFS store)')
+    parser.add_argument('--auto', action='store_true', help='Size the persistent Data volume from the device userdata partition (seed-data-grow.py --auto); ignores --gib')
+    parser.add_argument('--userdata-bytes', type=lambda v: int(v, 0), help='userdata partition size in bytes (decimal or 0x hex), for --auto without a fastboot device')
+    parser.add_argument('--reserve-mib', type=int, default=1024, help='Log reserve in MiB held back by --auto (default 1024; 0 = none)')
     parser.add_argument('--reuse', action='store_true', help='Reuse existing --output seed if already present (preserves seedHash and UUID)')
     parser.add_argument('--skip-setup', action='store_true', help='Pre-seed preferences to skip Setup Assistant')
     parser.add_argument('--update-defconfig', type=Path, help='Update CONFIG_XNU_OWNER_DATA_VOLUME_UUID in this defconfig')
     parser.add_argument('--keep-dmg', action='store_true', help='Keep downloaded OS DMG after creating seed')
     args = parser.parse_args()
 
-    if args.mib is not None and args.gib is not None:
-        parser.error('specify at most one of --mib and --gib')
-    if args.mib is None and args.gib is None:
+    sizes = [s for s in (args.mib, args.gib, args.auto) if s not in (None, False)]
+    if len(sizes) > 1:
+        parser.error('specify at most one of --mib, --gib and --auto')
+    if not sizes:
         args.mib = 512
     if args.mib is not None and not 64 <= args.mib <= 2048:
         parser.error('--mib must be in 64..2048 for volatile NativeRamBlock mode')
     if args.gib is not None and not 3 <= args.gib <= 1024:
         parser.error('--gib must be in 3..1024 for persistent UFS mode')
+    if args.auto and args.userdata_bytes is not None and args.userdata_bytes <= 0:
+        parser.error('--userdata-bytes must be positive')
 
     unixnu = (ROOT / '../UniXNU').resolve()
     sys.path.insert(0, str(unixnu / 'scripts'))
@@ -98,7 +111,16 @@ def main() -> None:
     if args.reuse and args.output.is_file():
         blob = args.output.read_bytes()
         logical, _ = packed_ramdisk.regions(blob)
-        expected = args.gib * (1024 ** 3) if args.gib is not None else args.mib * (1024 ** 2)
+        if args.auto:
+            # With --auto the exact size is derived from the partition at build time; any
+            # persistent seed (>= 3 GiB) is valid to reuse.
+            if logical < 3 * (1024 ** 3):
+                raise SystemExit(
+                    f'Cached Data seed {args.output} has logical size {logical} B, too small for --auto'
+                )
+            expected = logical
+        else:
+            expected = args.gib * (1024 ** 3) if args.gib is not None else args.mib * (1024 ** 2)
         if logical != expected:
             raise SystemExit(
                 f'Cached Data seed {args.output} has logical size {logical} B, expected {expected} B; '
@@ -118,7 +140,7 @@ def main() -> None:
         if aea.is_file() and aea.with_suffix(aea.suffix + '.json').is_file():
             aea.unlink()
 
-        create_mib = 64 if args.gib is not None else args.mib
+        create_mib = 64 if (args.gib is not None or args.auto) else args.mib
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='fuxi-data-seed-', dir=args.output.parent) as td:
             work = Path(td)
@@ -185,19 +207,28 @@ def main() -> None:
             finally:
                 subprocess.run(['hdiutil', 'detach', os_dev], check=True)
 
-            if args.gib is not None:
+            if args.gib is not None or args.auto:
                 base = work / 'base.dbr'
                 packed_ramdisk.pack(raw, base)
                 candidate = work / 'data.dbr'
-                grow_out = subprocess.check_output([
+                grow_cmd = [
                     sys.executable, str(unixnu / 'scripts/seed-data-grow.py'),
-                    '--gib', str(args.gib), str(base), str(candidate),
-                ], text=True)
+                ]
+                if args.auto:
+                    grow_cmd.append('--auto')
+                    if args.userdata_bytes is not None:
+                        grow_cmd += ['--userdata-bytes', str(args.userdata_bytes)]
+                    grow_cmd += ['--reserve-mib', str(args.reserve_mib)]
+                else:
+                    grow_cmd += ['--gib', str(args.gib)]
+                grow_cmd += [str(base), str(candidate)]
+                grow_out = subprocess.check_output(grow_cmd, text=True)
                 # seed-data-grow.py prints status lines followed by a JSON report.
                 json_start = grow_out.rfind('{')
                 meta = json.loads(grow_out[json_start:]) if json_start >= 0 else {}
                 blob = candidate.read_bytes()
-                meta.setdefault('bytes', args.gib * (1024 ** 3))
+                logical, _ = packed_ramdisk.regions(blob)
+                meta.setdefault('bytes', logical)
                 meta.setdefault('encoded_bytes', len(blob))
                 meta.setdefault('encoded_sha256', hashlib.sha256(blob).hexdigest())
                 meta.setdefault('sha256', '')
