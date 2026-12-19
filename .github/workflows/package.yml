@@ -168,6 +168,15 @@ jobs:
 
         run: |
           set -euo pipefail
+          # Normalize patch files to LF: Windows-side editing can commit CRLF
+          # patch bytes, and strict `git apply` context matching then fails
+          # (e.g. XnuPrelink.patch "fileset_layout.py: patch does not apply").
+          for p in "$(pwd)"/upstream-patches/*.patch; do
+            if grep -q $'\r' "$p"; then
+              echo "normalize CRLF -> LF: $p"
+              tr -d '\r' < "$p" > "$p.lf" && mv "$p.lf" "$p"
+            fi
+          done
           # Local builds run scripts/apply-upstream-patches.sh. Actions checks out the
           # same submodule bases but never applied those patches, so symbols and build
           # lists the patches add (armcpu_sample, native_legacy_anim, discard_uncommitted
