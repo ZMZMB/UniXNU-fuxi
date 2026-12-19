@@ -321,14 +321,14 @@ static NSData *fuxi_relay_absinthe_sign(NSData *payload) {
     struct sockaddr_in addr = {};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(16969);
-    inet_pton(AF_INET, "192.168.1.25", &addr.sin_addr);
+    inet_pton(AF_INET, "192.168.43.116", &addr.sin_addr);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         return nil;
     }
     char hdr[256];
     int hl = snprintf(hdr, sizeof(hdr),
-                      "POST /absinthe-sign HTTP/1.1\r\nHost: 192.168.1.25:16969\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
+                      "POST /absinthe-sign HTTP/1.1\r\nHost: 192.168.43.116:16969\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
                       (unsigned long)payload.length);
     send(fd, hdr, (size_t)hl, 0);
     if (payload.length > 0) send(fd, payload.bytes, payload.length, 0);

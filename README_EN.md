@@ -35,7 +35,7 @@ This fork targets the Xiaomi 13 with **8 GB RAM + 256 GB storage**. The authorit
 
 - **Memory**: `[payload.adt] owned_memory_size = 0x13FE00000` (a contiguous ~5 GiB high-DRAM window). The "8 GiB window" text in the older status lines above is a leftover from early docs; `board.toml` is authoritative.
 - **Partition**: `[userdata]` uses a dedicated **`unixnu` GPT partition** (`first_lba=40879099`, `last_lba=61850618`, `lba_bytes=4096`, **80 GiB** total), isolated from Android `userdata`; the root image takes ~15.5 GiB, the rest is for persistent Data. The "140 GiB unixnu / 119 GiB Data" text in the status lines above is likewise outdated — **119 GiB does not fit into an 80 GiB partition**.
-- **Data seed (the core of this adaptation)**: builds no longer use a fixed `--gib 119`; they use `--auto --userdata-bytes 0x140000000` (80 GiB). Upstream `seed-data-grow.py --auto` subtracts the root image, a 4 MiB guard, a 1 GiB log reserve, then keeps one more GiB free, yielding about **62 GiB** of Data on this device (about 66 GB in Settings). The kernel rejects a seed whose store window does not fit the real partition, so an image built for a smaller device cannot be mis-flashed onto a larger seed.
+- **Data seed (the core of this adaptation)**: builds no longer use a fixed `--gib 119`; they use `--auto --userdata-bytes 0x1400000000` (80 GiB). Upstream `seed-data-grow.py --auto` subtracts the root image, a 4 MiB guard, a 1 GiB log reserve, then keeps one more GiB free, yielding about **62 GiB** of Data on this device (about 66 GB in Settings). The kernel rejects a seed whose store window does not fit the real partition, so an image built for a smaller device cannot be mis-flashed onto a larger seed.
 - **Build script**: `scripts/prepare-fuxi-data-seed.py` now supports `--auto` / `--userdata-bytes` / `--reserve-mib`; the default behavior remains fully compatible with the old `--gib`.
 - **Flashing**: flash the root image into the dedicated `unixnu` partition once, then use `fastboot boot boot.img` for daily RAM boots; `data-persist=2` keeps Data across reboots. Back up first — the first install clears this partition.
 
@@ -105,11 +105,11 @@ python3 ../UniXNU/scripts/bundle-ipsw-trust.py /tmp/apple-trust.bundle "$static"
 # 2. Generate the persistent sparse APFS Data seed and bind its UUID to configs/fuxi_defconfig.
 #    For 8+256G (dedicated 80 GiB unixnu partition): use --auto so seed-data-grow.py sizes the
 #    Data volume from the real partition (80 GiB) minus root image, guard and log reserve (~62 GiB here).
-#    --userdata-bytes 0x140000000 = 80 GiB, avoiding reliance on fastboot reporting Android userdata.
+#    --userdata-bytes 0x1400000000 = 80 GiB, avoiding reliance on fastboot reporting Android userdata.
 python3 scripts/prepare-fuxi-data-seed.py \
   --os ios-27.0.1-24A446-v57ap \
   --output /tmp/fuxi-data.dbr \
-  --auto --userdata-bytes 0x140000000 \
+  --auto --userdata-bytes 0x1400000000 \
   --reuse \
   --skip-setup \
   --update-defconfig configs/fuxi_defconfig

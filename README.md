@@ -37,7 +37,7 @@
 
 - **内存**：`[payload.adt] owned_memory_size = 0x13FE00000`（高位连续约 5 GiB 窗口）。下方旧版状态描述里出现的 “8 GiB 窗口” 是早期文档遗留，实际取值以 `board.toml` 为准。
 - **分区**：`[userdata]` 使用独立的 **`unixnu` GPT 分区**（`first_lba=40879099`、`last_lba=61850618`、`lba_bytes=4096`，共 **80 GiB**），与安卓 `userdata` 隔离；root 镜像约占 15.5 GiB，其余留给持久化 Data。下方状态行里的 “140 GiB unixnu / 119 GiB Data” 同为早期文档遗留——**119 GiB 无法放进 80 GiB 分区**。
-- **Data 种子（本适配的核心）**：构建时不再用固定的 `--gib 119`，改用 `--auto --userdata-bytes 0x140000000`（即 80 GiB）。上游 `seed-data-grow.py --auto` 会扣掉 root 镜像、4 MiB guard、1 GiB log reserve 后再留 1 GiB 余量，本机型算出约 **62 GiB** 的 Data 卷（设置中约 66 GB）。内核会拒绝 store 窗口放不进真实分区的种子，因此为小容量机构建的镜像不会被误刷到大种子上。
+- **Data 种子（本适配的核心）**：构建时不再用固定的 `--gib 119`，改用 `--auto --userdata-bytes 0x1400000000`（即 80 GiB）。上游 `seed-data-grow.py --auto` 会扣掉 root 镜像、4 MiB guard、1 GiB log reserve 后再留 1 GiB 余量，本机型算出约 **62 GiB** 的 Data 卷（设置中约 66 GB）。内核会拒绝 store 窗口放不进真实分区的种子，因此为小容量机构建的镜像不会被误刷到大种子上。
 - **构建脚本**：`scripts/prepare-fuxi-data-seed.py` 已支持 `--auto` / `--userdata-bytes` / `--reserve-mib`，默认行为与旧 `--gib` 完全兼容。
 - **刷机**：首次把 root 镜像刷入独立 `unixnu` 分区，日常 `fastboot boot boot.img` 纯内存启动；`data-persist=2` 让 Data 跨重启保留。刷机前请备份，首次安装会清空该分区。
 
@@ -128,11 +128,11 @@ python3 ../UniXNU/scripts/bundle-ipsw-trust.py /tmp/apple-trust.bundle "$static"
 # 2. 生成持久化稀疏 APFS Data seed 并绑定其卷 UUID 到 configs/fuxi_defconfig
 #    8+256G 版本走独立的 80 GiB unixnu 分区：用 --auto 让 seed-data-grow.py 按真实分区
 #    扣掉 root 镜像、4 MiB guard、1 GiB log reserve 后自动算 Data 卷（本机型约 62 GiB）。
-#    --userdata-bytes 0x140000000 = 80 GiB 分区大小，避免依赖 fastboot 读到安卓 userdata。
+#    --userdata-bytes 0x1400000000 = 80 GiB 分区大小，避免依赖 fastboot 读到安卓 userdata。
 python3 scripts/prepare-fuxi-data-seed.py \
   --os ios-27.0.1-24A446-v57ap \
   --output /tmp/fuxi-data.dbr \
-  --auto --userdata-bytes 0x140000000 \
+  --auto --userdata-bytes 0x1400000000 \
   --reuse \
   --skip-setup \
   --update-defconfig configs/fuxi_defconfig
