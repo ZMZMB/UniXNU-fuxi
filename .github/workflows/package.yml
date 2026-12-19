@@ -41,8 +41,10 @@ jobs:
       - name: overlay fuxi 8+256 tree
         working-directory: UniXNU-fuxi
         run: |
-          curl -fsSL -o /tmp/fuxi-tree.tgz "https://aka.doubaocdn.com/s/hAntNC9Jcd"
-          tar xzf /tmp/fuxi-tree.tgz -C . --strip-components=1
+          # This fork already carries the full 8+256 tree (board.toml/dts/drivers/patches).
+          # The old external overlay tgz URL is dead (403), so verify the in-tree layout
+          # instead of downloading. board.toml is committed with the 8 GB window and the
+          # dedicated 80 GiB unixnu partition bounds.
           grep -n 'owned_memory_size\|first_lba\|last_lba\|root-partition' board.toml
       - uses: actions/checkout@v4
         with:
