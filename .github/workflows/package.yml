@@ -248,7 +248,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: UniXNU/out/fuxi/${{ inputs.os }}/fuxi/fuxi-root/fuxi-data.dbr
-          key: fuxi-data-seed-${{ inputs.os }}-unixnu80-auto-v1
+          key: fuxi-data-seed-${{ inputs.os }}-60gib-v1
       - name: data seed
         if: ${{ !inputs.root_image_only }}
         working-directory: UniXNU-fuxi
@@ -258,13 +258,15 @@ jobs:
             extra+=(--keep-dmg)
           fi
           data_dir="../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/fuxi-root"
-          # 8+256G: size the Data volume from the real 80 GiB unixnu partition
-          # (0x1400000000 bytes) instead of a fixed --gib, so the whole partition is used.
+          # 8+256G: dedicated 80 GiB unixnu partition. A fixed 60 GiB Data volume
+          # leaves ~19 GiB for the ~15.5 GiB root image + guard + 1 GiB reserve.
+          # Do NOT use --auto here: it requires build/userdata-root/userdata-root.json,
+          # but the root image is built later in this workflow, so --auto fails.
           python3 scripts/prepare-fuxi-data-seed.py \
             --os "${{ inputs.os }}" \
             --output "$data_dir/fuxi-data.dbr" \
             --report "$data_dir/fuxi-data.json" \
-            --auto --userdata-bytes 0x1400000000 \
+            --gib 60 \
             --reuse \
             --skip-setup \
             --update-defconfig configs/fuxi_defconfig \

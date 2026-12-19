@@ -37,8 +37,8 @@
 
 - **内存**：`[payload.adt] owned_memory_size = 0x13FE00000`（高位连续约 5 GiB 窗口）。下方旧版状态描述里出现的 “8 GiB 窗口” 是早期文档遗留，实际取值以 `board.toml` 为准。
 - **分区**：`[userdata]` 使用独立的 **`unixnu` GPT 分区**（`first_lba=40879099`、`last_lba=61850618`、`lba_bytes=4096`，共 **80 GiB**），与安卓 `userdata` 隔离；root 镜像约占 15.5 GiB，其余留给持久化 Data。下方状态行里的 “140 GiB unixnu / 119 GiB Data” 同为早期文档遗留——**119 GiB 无法放进 80 GiB 分区**。
-- **Data 种子（本适配的核心）**：构建时不再用固定的 `--gib 119`，改用 `--auto --userdata-bytes 0x1400000000`（即 80 GiB）。上游 `seed-data-grow.py --auto` 会扣掉 root 镜像、4 MiB guard、1 GiB log reserve 后再留 1 GiB 余量，本机型算出约 **62 GiB** 的 Data 卷（设置中约 66 GB）。内核会拒绝 store 窗口放不进真实分区的种子，因此为小容量机构建的镜像不会被误刷到大种子上。
-- **构建脚本**：`scripts/prepare-fuxi-data-seed.py` 已支持 `--auto` / `--userdata-bytes` / `--reserve-mib`，默认行为与旧 `--gib` 完全兼容。
+- **Data 种子（本适配的核心）**：构建时使用固定的 `--gib 60`（60 GiB Data 卷，设置中约 64 GB）。80 GiB `unixnu` 分区 = Data 60 GiB + root 镜像约 15.5 GiB + guard + 1 GiB log reserve，刚好放得下（62 GiB 是理论上限，64 GiB 会超出分区）。**不要用 `--auto`**：上游 `seed-data-grow.py --auto` 必须读取 `build/userdata-root/userdata-root.json` 才能算大小，但本仓库的构建流程里 root 镜像在 Data 种子之后才生成，`--auto` 会直接报 `The root image size is unknown` 而失败。
+- **构建脚本**：`scripts/prepare-fuxi-data-seed.py` 仍支持 `--auto` / `--userdata-bytes` / `--reserve-mib`（供 root 镜像已存在的场景使用），本适配的构建命令用 `--gib 60`。
 - **刷机**：首次把 root 镜像刷入独立 `unixnu` 分区，日常 `fastboot boot boot.img` 纯内存启动；`data-persist=2` 让 Data 跨重启保留。刷机前请备份，首次安装会清空该分区。
 
   - ✅ **UEFI 与内存窗口**：`SimpleFbDxe`（1080×2400×32）+ `UniXNU` + `DarwinBoot`（PoC 清缓存）+ `FuxiPayloadRamDiskDxe`，在高位连续 9 GiB DRAM（`0x8c0000000..0xb00000000`）划出 **8 GiB** 窗口（`0x8c0004000..0xac0004000`，距首个高位保留区留 926 MiB 余量）。
@@ -125,14 +125,13 @@ static=$(python3 ../UniXNU/unixnu ipsw fetch --os ios-27.0.1-24A446-v57ap -D . S
 systemos=$(python3 ../UniXNU/unixnu ipsw fetch --os ios-27.0.1-24A446-v57ap -D . "Cryptex1,SystemTrustCache" | tail -n 1)
 python3 ../UniXNU/scripts/bundle-ipsw-trust.py /tmp/apple-trust.bundle "$static" "$systemos"
 
-# 2. 生成持久化稀疏 APFS Data seed 并绑定其卷 UUID 到 configs/fuxi_defconfig
-#    8+256G 版本走独立的 80 GiB unixnu 分区：用 --auto 让 seed-data-grow.py 按真实分区
-#    扣掉 root 镜像、4 MiB guard、1 GiB log reserve 后自动算 Data 卷（本机型约 62 GiB）。
-#    --userdata-bytes 0x1400000000 = 80 GiB 分区大小，避免依赖 fastboot 读到安卓 userdata。
+# 2. 生成 60 GiB 持久化稀疏 APFS Data seed 并绑定其卷 UUID 到 configs/fuxi_defconfig
+#    8+256G 版本走独立的 80 GiB unixnu 分区：Data 60 GiB + root ~15.5 GiB + guard + 1 GiB reserve。
+#    不要用 --auto（它需要 root 镜像的 json，而本流程 root 镜像在之后才构建，会失败）。
 python3 scripts/prepare-fuxi-data-seed.py \
   --os ios-27.0.1-24A446-v57ap \
   --output /tmp/fuxi-data.dbr \
-  --auto --userdata-bytes 0x1400000000 \
+  --gib 60 \
   --reuse \
   --skip-setup \
   --update-defconfig configs/fuxi_defconfig
