@@ -301,7 +301,6 @@ jobs:
             ok=1
 
             for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-
                      mformat mcopy ipsw openssl glslangValidator bison cargo; do
 
               command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
@@ -389,7 +388,6 @@ jobs:
         run: |
 
           python3 ../UniXNU/unixnu fetch -D . --os "${{ inputs.os }}" > "$RUNNER_TEMP/fetch.txt" 2>&1 \
-
             || { tail -40 "$RUNNER_TEMP/fetch.txt"; exit 1; }
 
           if [ "${{ inputs.root_image_only }}" != "true" ]; then
@@ -507,31 +505,18 @@ jobs:
           assets="../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/os-assets"
 
           python3 scripts/build-fuxi-gpu-addon.py \
-
             --unixnu ../UniXNU \
-
             --apple-trust "$RUNNER_TEMP/apple-trust.bundle" \
-
             --output-addon "$RUNNER_TEMP/gpuaddon.bin" \
-
             --output-trust "$RUNNER_TEMP/owner-trust.bundle" \
-
             --target ios27 \
-
             --wifi \
-
             --audio \
-
             --bluetooth \
-
             --os "${{ inputs.os }}" \
-
             --os-launchd-plist "$assets/os-launchd.plist" \
-
             --os-bluetoothd "$assets/bluetoothd" \
-
             --os-bt-audio-plugin "$assets/BTAudioHALPlugin.driver" \
-
             "${extra[@]}"
 
       - name: check rust metal bridge output
@@ -543,7 +528,6 @@ jobs:
         run: |
 
           if [ -f UniXNU/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a ] && \
-
              [ -f UniXNU/build/adreno-metal-bridge/ios27/libadreno_metal_bridge.a.json ]; then
 
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -581,13 +565,9 @@ jobs:
           fi
 
           python3 scripts/prepare-fuxi-root-policies.py \
-
             --os "${{ inputs.os }}" \
-
             --raw-dir "$RUNNER_TEMP/fuxi-raw" \
-
             --update-profile \
-
             "${extra[@]}"
 
       - name: restore persistent data seed cache
@@ -631,21 +611,13 @@ jobs:
           # but the root image is built later in this workflow, so --auto fails.
 
           python3 scripts/prepare-fuxi-data-seed.py \
-
             --os "${{ inputs.os }}" \
-
             --output "$data_dir/fuxi-data.dbr" \
-
             --report "$data_dir/fuxi-data.json" \
-
             --gib 60 \
-
             --reuse \
-
             --skip-setup \
-
             --update-defconfig configs/fuxi_defconfig \
-
             "${extra[@]}"
 
       - name: save persistent data seed cache
@@ -677,13 +649,9 @@ jobs:
         run: |
 
           scripts/package.sh --os "${{ inputs.os }}" --uefi ../uefi-fuxi \
-
             --edk2 ../uefi-fuxi/Mu_Basecore \
-
             --owner-trust-cache "$RUNNER_TEMP/owner-trust.bundle" \
-
             --gpu-addon "$RUNNER_TEMP/gpuaddon.bin" \
-
             --data-ramdisk "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/fuxi-root/fuxi-data.dbr"
 
           cp "$RUNNER_TEMP/gpuaddon.json" "../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/gpuaddon.json"
