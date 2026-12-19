@@ -79,25 +79,51 @@ jobs:
           print(f'DRAM bank 1 0x200200000 -> 0x13FFFF000 ({n} site)')
           PY
           grep -n 'DRAM bank 1' "$f"
-      - name: prepare QcomDwc3 USB driver
+      - name: prepare upstream driver patches
         if: ${{ !inputs.root_image_only }}
         working-directory: UniXNU-fuxi
         run: |
-          # build-fuxi-legacy-display-27.py requires drivers/QcomDwc3/QcomDwc3.cpp.
-          # Upstream generates it locally via apply-upstream-patches.sh; the Actions
-          # workflow never did, so restore it here from the pinned source + patch.
+          set -euo pipefail
+          # Local builds run scripts/apply-upstream-patches.sh so every UniXNU
+          # driver submodule sits at its patch base and carries the matching
+          # upstream-patches/*.patch. Actions inits those submodules at the same
+          # bases but never applied the patches, so symbols they add
+          # (armcpu_sample, native_legacy_anim, ...) are undefined at kernel link.
+          # The submodule SHAs already match the patch bases; apply in place.
+          apply_patch() {
+            local name=$1 dir=$2 patch base actual
+            patch="$(pwd)/upstream-patches/${name}.patch"
+            base=$(sed -n '1s/.* @ \([0-9a-f]\{40\}\).*/\1/p' "$patch")
+            echo "== $name -> $dir @ $base"
+            test -e "$dir/.git"
+            actual=$(git -C "$dir" rev-parse HEAD)
+            if [ "$actual" != "$base" ]; then
+              echo "checkout $dir $actual -> $base"
+              git -C "$dir" checkout -q "$base"
+            fi
+            git -C "$dir" apply --whitespace=nowarn "$patch"
+            echo "   patched"}
+          apply_patch ArmCpu ../UniXNU/drivers/ArmCpu
+          apply_patch GopFramebuffer ../UniXNU/drivers/GopFramebuffer
+          apply_patch Adreno740 ../UniXNU/drivers/Adreno740
+          apply_patch AdrenoMetal ../UniXNU/drivers/AdrenoMetal
+          apply_patch SoftwareAES ../UniXNU/drivers/SoftwareAES
+          apply_patch XnuPrelink ../UniXNU/kits/XnuPrelink
+          # QcomDwc3 is not a UniXNU submodule; clone the pinned source + patch.
           base=f5edd26d8c539a4faff2c6de151ba4a3c8796bde
-          if [ ! -f drivers/QcomDwc3/QcomDwc3.cpp ]; then
+          if [ ! -d drivers/QcomDwc3 ]; then
             git clone -q https://github.com/UniXNU/QcomDwc3.git drivers/QcomDwc3
             git -C drivers/QcomDwc3 checkout -q "$base"
           fi
-          # git -C changes git's cwd, so the patch path must be absolute.
-          patchfile="$PWD/upstream-patches/QcomDwc3.patch"
           if [ ! -f drivers/QcomDwc3/.qcomdwc3-patched ]; then
-            git -C drivers/QcomDwc3 apply --whitespace=nowarn "$patchfile"
+            git -C drivers/QcomDwc3 apply --whitespace=nowarn "$(pwd)/upstream-patches/QcomDwc3.patch"
             touch drivers/QcomDwc3/.qcomdwc3-patched
           fi
           test -f drivers/QcomDwc3/QcomDwc3.cpp
+          # Fail fast if the two symbols the kernel link needs are still missing.
+          grep -q armcpu_sample ../UniXNU/drivers/ArmCpu/ArmCpu.cpp
+          grep -q native_legacy_anim ../UniXNU/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+          echo "upstream driver patches ready"
 
       - name: tools
         run: |
