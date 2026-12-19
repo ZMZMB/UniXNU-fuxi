@@ -79,6 +79,35 @@ jobs:
           print(f'DRAM bank 1 0x200200000 -> 0x13FFFF000 ({n} site)')
           PY
           grep -n 'DRAM bank 1' "$f"
+      - name: prepare QcomDwc3 USB driver
+
+        if: ${{ !inputs.root_image_only }}
+
+        working-directory: UniXNU-fuxi
+
+        run: |
+
+          # build-fuxi-legacy-display-27.py requires drivers/QcomDwc3/QcomDwc3.cpp.
+
+          # Upstream generates it locally via apply-upstream-patches.sh; the Actions
+
+          # workflow never did, so restore it here from the pinned source + patch.
+
+          base=f5edd26d8c539a4faff2c6de151ba4a3c8796bde
+
+          if [ ! -f drivers/QcomDwc3/QcomDwc3.cpp ]; then
+
+            git clone -q https://github.com/UniXNU/QcomDwc3.git drivers/QcomDwc3
+
+            git -C drivers/QcomDwc3 checkout -q "$base"
+
+            git -C drivers/QcomDwc3 apply --whitespace=nowarn upstream-patches/QcomDwc3.patch
+
+          fi
+
+          test -f drivers/QcomDwc3/QcomDwc3.cpp
+
+
       - name: tools
         run: |
           if [ "${{ inputs.root_image_only }}" = "true" ]; then
