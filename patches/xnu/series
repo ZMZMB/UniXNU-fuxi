@@ -16,7 +16,6 @@ fuxi-amp-edge.patch
 fuxi-edge-matrix.patch
 fuxi-edge-prime-cpu.patch
 fuxi-jetsam-floor.patch
-fuxi-pref-peer-trace.patch
 fuxi-dataprotect-create.patch
 fuxi-wifi-launchd-cache.patch
 fuxi-wifi-association-event.patch
@@ -30,3 +29,4 @@ fuxi-virtual-timebase-24m.patch
 fuxi-webprobe-r258.patch
 fuxi-bindfs-vol-uuid.patch
 fuxi-interrupt-masked-off.patch
+fuxi-size-diagnostics.patch
