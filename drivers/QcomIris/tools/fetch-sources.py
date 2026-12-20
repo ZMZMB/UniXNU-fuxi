@@ -6,6 +6,7 @@ Files already present with the pinned digest are kept. Usage: fetch-sources.py [
 import hashlib
 import json
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -21,8 +22,18 @@ for path, digest in lock['files'].items():
         raise SystemExit(f'missing or changed: {target}')
     url = f"{lock['url']}/plain/{path}?h={lock['ref']}"
     request = urllib.request.Request(url, headers={'User-Agent': 'unixnu-fetch/1'})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        data = response.read()
+    data = None
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                data = response.read()
+            break
+        except Exception as exc:
+            if attempt == 5:
+                raise
+            delay = min(2 ** attempt, 30)
+            print(f'retry {attempt + 1}/6 after {delay}s: {path}: {exc}', file=sys.stderr)
+            time.sleep(delay)
     actual = hashlib.sha256(data).hexdigest()
     if actual != digest:
         raise SystemExit(f'{path}: sha256 {actual}, pinned {digest}')

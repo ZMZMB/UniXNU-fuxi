@@ -14,7 +14,16 @@ for name,digest in lock['files'].items():
         data=(Path(local)/name).read_bytes()
     else:
         url=lock['repository'].replace('github.com','raw.githubusercontent.com')+'/'+lock['commit']+'/'+name
-        with urllib.request.urlopen(url,timeout=30) as response:data=response.read()
+        data=None
+        for attempt in range(6):
+            try:
+                with urllib.request.urlopen(url,timeout=30) as response:data=response.read()
+                break
+            except Exception as exc:
+                if attempt==5: raise
+                import sys,time
+                print(f'retry {attempt+1}/6 after {min(2**attempt,30)}s: {name}: {exc}', file=sys.stderr)
+                time.sleep(min(2**attempt,30))
     if hashlib.sha256(data).hexdigest()!=digest:raise SystemExit('Linux identity mismatch: '+name)
     target.write_bytes(data)
 print('Verified original WCN7850 btqca source: '+lock['commit'])
