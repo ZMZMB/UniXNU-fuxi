@@ -182,7 +182,7 @@ kernel_args = [
   "dpu-scanout=2",
   "gpu-dcvs=1",
   "gpu-addon=1",
-  "usb=1",
+  # "usb=1",  # dropped: command line 1003 > 1000 limit (997 without it); USB debug is qcom-usb-debug=1/qcom-usb-ctl=1
   "qcom-usb-debug=1",
   # "qcom-usb-ctl=1",
   "fuxi-touch=4",
