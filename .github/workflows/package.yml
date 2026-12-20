@@ -632,6 +632,11 @@ jobs:
 
           key: ${{ steps.data-seed-cache.outputs.cache-primary-key }}
 
+      - name: overlay trimmed panic screen
+        run: |
+          cp UniXNU-fuxi/scripts/xnu-panic-screen.c UniXNU/scripts/xnu-panic-screen.c
+          echo "overlaid xnu-panic-screen.c (trimmed to fit padding after memory patches)"
+
       - name: package
 
         if: ${{ !inputs.root_image_only }}

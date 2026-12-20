@@ -35,3 +35,5 @@ fuxi-psci-idle.patch
 fuxi-size-diagnostics.patch
 fuxi-union-one-volume.patch
 memwired-booter-size-accounting.patch
+window-memory-excluded-ranges.patch
+window-outside-memory-adoption.patch
