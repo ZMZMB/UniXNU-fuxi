@@ -16,6 +16,7 @@
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type);   // retained; null when absent
 extern "C" int sheng_audio_request(uint32_t selector);                     // 0 accepted
 extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms);       // 0 accepted
+extern "C" int fuxi_torch_set(int level_pct);                              // 0 accepted
 // [0] service state (1 published; negative: the step that failed), [1] opens, [2] closes, [3] requests, [4] refused requests,
 // [5] memory maps, [6] AHSFirmwareReadyNotifier state (1 published, negative on failure)
 extern "C" {volatile int32_t native_audio_service[10];}
@@ -87,7 +88,7 @@ class ShengAudio : public IOService {
 public:
     bool startAudio() {
         // iOS's audio server is sandboxed against unknown user clients; the kernel lets these processes open this service.
-        setProperty("NativeSandboxGrantProcess", "audiomxd,mediaserverd");
+        setProperty("NativeSandboxGrantProcess", "audiomxd,mediaserverd,SpringBoard");
         setProperty("IOUserClientClass", "ShengAudioUserClient");
         registerService();
         return true;
@@ -131,6 +132,8 @@ public:
             return setHostClock(owner, args->scalarInput[0]);
         if (selector == ShengAudioSetHaptic && args->scalarInputCount == 2 && !args->structureInputSize)
             return fuxi_haptics_set((uint32_t)args->scalarInput[0], (uint32_t)args->scalarInput[1]) ? kIOReturnNotReady : kIOReturnSuccess;
+        if (selector == 9 && args->scalarInputCount == 1 && !args->structureInputSize)
+            return fuxi_torch_set((int)args->scalarInput[0]) ? kIOReturnNotReady : kIOReturnSuccess;
         if (selector > ShengAudioStopInput || args->scalarInputCount || args->structureInputSize) return kIOReturnBadArgument;
         native_audio_service[3] = native_audio_service[3] + 1;
         if (sheng_audio_request(selector)) {native_audio_service[4] = native_audio_service[4] + 1; return kIOReturnNotReady;}
