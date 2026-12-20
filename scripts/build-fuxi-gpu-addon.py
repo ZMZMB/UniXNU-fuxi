@@ -859,17 +859,14 @@ __attribute__((constructor)) static void fuxiStatusBarLayout(void) {
 
 
 def ensure_wallpaper_overlay(unixnu, device, os_profile, work, mod):
-    """Mount the OS DMG and convert the wallpaper 7570's HEIC layers to a PNG overlay.
+    """Mount the OS DMG and convert the default wallpaper's HEIC images to a PNG overlay.
 
-    make-wallpaper-overlay.py (macOS sips) converts the iPadOS 17 Flat variant's
-    J120.HEIC / J120-Dark.HEIC to J120.png / J120-Dark.png (ImageIO cannot decode
-    HEIC without a hardware HEVC decoder). make-gpu-addon.py --wallpaper mounts
-    the overlay over the sealed animation at boot. Returns the overlay directory
-    or None when the overlay script is not present in the UniXNU checkout."""
-    overlay_script = unixnu / 'scripts/make-wallpaper-overlay.py'
-    if not overlay_script.is_file():
-        print('warning: make-wallpaper-overlay.py not found in %s, skipping wallpaper overlay' % unixnu)
-        return None
+    Tries make-wallpaper-overlay.py with each known profile first (iPadOS 17 Flat,
+    iPadOS 27 Background, iPadOS 27 Floating). When none match (iPhone firmware
+    uses different wallpaper collection names), falls back to a generic search
+    under Library/Wallpaper/ for any animation with HEIC assets. Returns the
+    overlay directory or None when no wallpaper is found (build continues)."""
+    import shutil
     sys.path.insert(0, str(unixnu / 'scripts'))
     from unixnu.cli import parser as cli_parser
     from unixnu.config import Context
@@ -884,12 +881,65 @@ def ensure_wallpaper_overlay(unixnu, device, os_profile, work, mod):
     out = work / 'wallpaper-overlay'
     mount_work = work / 'os-wallpaper-mount'
     mount_work.mkdir(parents=True, exist_ok=True)
+    overlay_script = unixnu / 'scripts/make-wallpaper-overlay.py'
+
     with mod.os_mount(os_dmg, mount_work) as mount:
-        subprocess.run(
-            [sys.executable, str(overlay_script), str(mount), str(out)],
-            check=True,
-        )
-    return out
+        # Try make-wallpaper-overlay.py with each known profile
+        if overlay_script.is_file():
+            for profile in (None, 'ipados27', 'ipados27-floating'):
+                cmd = [sys.executable, str(overlay_script), str(mount), str(out)]
+                if profile:
+                    cmd.append(profile)
+                try:
+                    subprocess.run(cmd, check=True, capture_output=True)
+                    print('wallpaper overlay created (profile=%s)' % (profile or 'default'))
+                    return out
+                except subprocess.CalledProcessError:
+                    if out.exists():
+                        shutil.rmtree(out)
+                    continue
+
+        # Fallback: generic search for any wallpaper animation with HEIC assets
+        wallpaper_root = mount / 'Library' / 'Wallpaper'
+        if wallpaper_root.is_dir():
+            for caml in sorted(wallpaper_root.rglob('main.caml')):
+                anim_dir = caml.parent
+                heic_files = sorted(anim_dir.glob('assets/*.HEIC'))
+                if not heic_files:
+                    continue
+                try:
+                    out.mkdir(parents=True, exist_ok=True)
+                    for name in ('index.xml', 'assetManifest.caml'):
+                        src = anim_dir / name
+                        if src.is_file():
+                            (out / name).write_bytes(src.read_bytes())
+                    main_caml = caml.read_text()
+                    for heic in heic_files:
+                        png_name = heic.stem + '.png'
+                        # main.caml may use URL-encoded names (spaces -> %20)
+                        encoded = heic.name.replace(' ', '%20')
+                        for ref in (heic.name, encoded):
+                            main_caml = main_caml.replace('"/assets/%s"' % ref, '"/%s"' % png_name)
+                            main_caml = main_caml.replace('"assets/%s"' % ref, '"%s"' % png_name)
+                        subprocess.run(
+                            ['sips', '-Z', '2732', '-s', 'format', 'png',
+                             str(heic), '--out', str(out / png_name)],
+                            check=True, stdout=subprocess.DEVNULL,
+                        )
+                    if '.HEIC"' not in main_caml:
+                        (out / 'main.caml').write_text(main_caml)
+                        print('wallpaper overlay created (generic: %s, %d images)'
+                              % (anim_dir.relative_to(mount), len(heic_files)))
+                        return out
+                    if out.exists():
+                        shutil.rmtree(out)
+                except Exception as e:
+                    print('warning: overlay from %s failed: %s' % (anim_dir, e))
+                    if out.exists():
+                        shutil.rmtree(out)
+
+        print('warning: no wallpaper animation found in OS image, skipping wallpaper overlay')
+    return None
 
 
 def ensure_os_launchd_plist(unixnu, device, os_profile, dest, keep_dmg, mod, work):
