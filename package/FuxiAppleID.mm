@@ -332,14 +332,14 @@ static NSData *fuxi_relay_absinthe_sign(NSData *payload) {
     struct sockaddr_in addr = {};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(16969);
-    inet_pton(AF_INET, "192.168.43.116", &addr.sin_addr);
+    inet_pton(AF_INET, "192.168.1.25", &addr.sin_addr);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         return nil;
     }
     char hdr[256];
     int hl = snprintf(hdr, sizeof(hdr),
-                      "POST /absinthe-sign HTTP/1.1\r\nHost: 192.168.43.116:16969\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
+                      "POST /absinthe-sign HTTP/1.1\r\nHost: 192.168.1.25:16969\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n",
                       (unsigned long)payload.length);
     send(fd, hdr, (size_t)hl, 0);
     if (payload.length > 0) send(fd, payload.bytes, payload.length, 0);
@@ -1550,6 +1550,63 @@ static void fuxi_install_locationd_hooks(void) {
     }
 }
 
+typedef struct FuxiFrameRateRange {
+    float minimum;
+    float maximum;
+    float preferred;
+} FuxiFrameRateRange;
+
+static inline FuxiFrameRateRange fuxi_lift_120(FuxiFrameRateRange r) {
+    // Only lift explicit active animation frame rates (20..119 Hz, e.g. 30 Hz scroll/page-dot tail).
+    // Never touch preferred == 0 (default/auto) or <= 15 Hz (idle/1 Hz clock).
+    if (r.preferred >= 20.0f && r.preferred < 120.0f) {
+        r.minimum = 120.0f;
+        r.maximum = 120.0f;
+        r.preferred = 120.0f;
+    }
+    return r;
+}
+
+static void (*gOrigDLSetRange)(id, SEL, FuxiFrameRateRange);
+static void fuxi_dl_set_range(id self, SEL _cmd, FuxiFrameRateRange r) {
+    if (gOrigDLSetRange) gOrigDLSetRange(self, _cmd, fuxi_lift_120(r));
+}
+
+static void (*gOrigAnimSetRange)(id, SEL, FuxiFrameRateRange);
+static void fuxi_anim_set_range(id self, SEL _cmd, FuxiFrameRateRange r) {
+    if (gOrigAnimSetRange) gOrigAnimSetRange(self, _cmd, fuxi_lift_120(r));
+}
+
+static void (*gOrigUILinkSetRange)(id, SEL, FuxiFrameRateRange);
+static void fuxi_uilink_set_range(id self, SEL _cmd, FuxiFrameRateRange r) {
+    if (gOrigUILinkSetRange) gOrigUILinkSetRange(self, _cmd, fuxi_lift_120(r));
+}
+
+static void (*gOrigDLSetFps)(id, SEL, NSInteger);
+static void fuxi_dl_set_fps(id self, SEL _cmd, NSInteger fps) {
+    if (fps >= 20 && fps < 120) fps = 120;
+    if (gOrigDLSetFps) gOrigDLSetFps(self, _cmd, fps);
+}
+
+static void fuxi_install_springboard_120hz_hooks(void) {
+    SEL selRange = sel_registerName("setPreferredFrameRateRange:");
+    SEL selFps = sel_registerName("setPreferredFramesPerSecond:");
+    if (Class c = objc_getClass("CADisplayLink")) {
+        if (Method m = class_getInstanceMethod(c, selRange))
+            gOrigDLSetRange = (void (*)(id, SEL, FuxiFrameRateRange))method_setImplementation(m, (IMP)fuxi_dl_set_range);
+        if (Method m = class_getInstanceMethod(c, selFps))
+            gOrigDLSetFps = (void (*)(id, SEL, NSInteger))method_setImplementation(m, (IMP)fuxi_dl_set_fps);
+    }
+    if (Class c = objc_getClass("CAAnimation")) {
+        if (Method m = class_getInstanceMethod(c, selRange))
+            gOrigAnimSetRange = (void (*)(id, SEL, FuxiFrameRateRange))method_setImplementation(m, (IMP)fuxi_anim_set_range);
+    }
+    if (Class c = objc_getClass("UIUpdateLink") ?: objc_getClass("_UIUpdateLink")) {
+        if (Method m = class_getInstanceMethod(c, selRange))
+            gOrigUILinkSetRange = (void (*)(id, SEL, FuxiFrameRateRange))method_setImplementation(m, (IMP)fuxi_uilink_set_range);
+    }
+}
+
 __attribute__((constructor)) static void fuxi_appleid_init(void) {
     const char *prog = getprogname();
     gLog = os_log_create("org.unixnu.fuxi.appleid", "compat");
@@ -1583,6 +1640,7 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
     } else if (!strcmp(prog, "SpringBoard")) {
         gRoles = kRoleTorch;
         fuxi_install_torch_hooks();
+        fuxi_install_springboard_120hz_hooks();
     }
     if (gRoles != kRoleNone) {
         os_log(gLog, "FuxiAppleID: loaded in %{public}s roles=0x%x", prog, gRoles);
