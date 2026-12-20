@@ -137,10 +137,8 @@ text_fixups = [
 ]
 kernel_args = [
   "debug=0x14e",
-  "use_contiguous_hint=0",
   "kt_fixed_zones=120",
   "-no_slto_panic",
-  "data-reset=1",
   "vermeer-root-partition=unixnu",
   "smp=1",
   "armcpu-spi-ipi=1",
@@ -181,7 +179,6 @@ kernel_args = [
   "fb-bgra=1",
   "dpu=2",
   "dpu-scanout=2",
-  "gpu-dcvs=1",
   "gpu-addon=1",
   # "usb=1",  # dropped: command line 1003 > 1000 limit (997 without it); USB debug is qcom-usb-debug=1/qcom-usb-ctl=1
   "qcom-usb-debug=1",
@@ -199,6 +196,8 @@ kernel_args = [
   "cpufreq-boost=1",
   "bluetooth=1",
   "audio=5",
+  "sched_preemption_disable_debug_mode=0",
+  "interrupt-masked-debug-mode=0",
 ]
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 

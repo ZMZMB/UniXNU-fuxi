@@ -858,6 +858,40 @@ __attribute__((constructor)) static void fuxiStatusBarLayout(void) {
     return source
 
 
+def ensure_wallpaper_overlay(unixnu, device, os_profile, work, mod):
+    """Mount the OS DMG and convert the wallpaper 7570's HEIC layers to a PNG overlay.
+
+    make-wallpaper-overlay.py (macOS sips) converts the iPadOS 17 Flat variant's
+    J120.HEIC / J120-Dark.HEIC to J120.png / J120-Dark.png (ImageIO cannot decode
+    HEIC without a hardware HEVC decoder). make-gpu-addon.py --wallpaper mounts
+    the overlay over the sealed animation at boot. Returns the overlay directory
+    or None when the overlay script is not present in the UniXNU checkout."""
+    overlay_script = unixnu / 'scripts/make-wallpaper-overlay.py'
+    if not overlay_script.is_file():
+        print('warning: make-wallpaper-overlay.py not found in %s, skipping wallpaper overlay' % unixnu)
+        return None
+    sys.path.insert(0, str(unixnu / 'scripts'))
+    from unixnu.cli import parser as cli_parser
+    from unixnu.config import Context
+    from unixnu.ipsw import Ipsw
+
+    cli = cli_parser().parse_args(['build', 'kernel', '--os', os_profile, '-D', str(device)])
+    ctx = Context(cli)
+    os_dmg = Ipsw(ctx).disk_image('OS')
+    aea = os_dmg.with_suffix(os_dmg.suffix + '.aea')
+    if aea.is_file() and aea.with_suffix(aea.suffix + '.json').is_file():
+        aea.unlink()
+    out = work / 'wallpaper-overlay'
+    mount_work = work / 'os-wallpaper-mount'
+    mount_work.mkdir(parents=True, exist_ok=True)
+    with mod.os_mount(os_dmg, mount_work) as mount:
+        subprocess.run(
+            [sys.executable, str(overlay_script), str(mount), str(out)],
+            check=True,
+        )
+    return out
+
+
 def ensure_os_launchd_plist(unixnu, device, os_profile, dest, keep_dmg, mod, work):
     if dest.is_file():
         return dest
@@ -1011,8 +1045,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fuxi-gpu-addon-', dir=out_addon.parent) as td:
         work = Path(td)
         candidate_addon = work / 'gpuaddon.bin'
+        wallpaper_dir = ensure_wallpaper_overlay(unixnu, device, args.os, work, mod)
+        gpu_cmd = [sys.executable, str(unixnu / 'scripts/make-gpu-addon.py'), '--publish', '--no-daemon']
+        if wallpaper_dir:
+            gpu_cmd += ['--wallpaper', str(wallpaper_dir)]
+        gpu_cmd.append(str(candidate_addon))
         subprocess.run(
-            [sys.executable, str(unixnu / 'scripts/make-gpu-addon.py'), '--publish', '--no-daemon', str(candidate_addon)],
+            gpu_cmd,
             cwd=unixnu,
             env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)),
             check=True,
