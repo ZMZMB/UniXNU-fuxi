@@ -13,6 +13,41 @@ out.mkdir(parents=True, exist_ok=True)
 (out / 'build-report.json').unlink(missing_ok=True)
 raw = out / 'raw'
 raw.mkdir(exist_ok=True)
+
+def _git(d, *args, check=True):
+    return subprocess.run(['git', '-C', str(d), *args], check=check,
+                          capture_output=True, text=True)
+
+def ensure_pinned_git_sources():
+    # Upstream fetch-sources.py shallow-clones a moving branch tip and then requires the
+    # locked commit. Release branches advance (freebsd releng/15.1), so fetch the exact SHA
+    # before its strict HEAD check instead of failing on the newer tip.
+    lock_file = module / 'tools/source-lock.json'
+    if not lock_file.is_file():
+        return
+    lock = json.loads(lock_file.read_text())
+    for name in ('linux', 'freebsd'):
+        src = lock.get(name) or {}
+        want = src.get('commit')
+        if not want:
+            continue
+        d = module / 'deps' / name
+        head = ''
+        if d.exists():
+            probe = _git(d, 'rev-parse', 'HEAD', check=False)
+            head = probe.stdout.strip() if probe.returncode == 0 else ''
+        if head == want:
+            continue
+        if not d.exists():
+            subprocess.run(['git', 'clone', '--depth', '1', '--branch', src['ref'],
+                            '--filter=blob:none', '--sparse', src['url'], str(d)], check=True)
+        by_sha = _git(d, 'fetch', '--depth', '1', 'origin', want, check=False)
+        if by_sha.returncode != 0:
+            # Servers that reject fetch-by-SHA still allow deepening the branch history.
+            _git(d, 'fetch', '--deepen', '4000', 'origin', src['ref'])
+        _git(d, 'checkout', '--detach', want)
+
+ensure_pinned_git_sources()
 subprocess.run(['bash', str(module / 'tools/fetch-sources.sh')], check=True, stdout=subprocess.DEVNULL)
 subprocess.run(['bash', str(module / 'tools/prepare.sh')], check=True, stdout=subprocess.DEVNULL)
 clang = subprocess.run(['xcrun', '-f', 'clang'], check=True, capture_output=True, text=True).stdout.strip()
