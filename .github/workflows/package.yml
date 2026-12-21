@@ -40,7 +40,8 @@ jobs:
           submodules: recursive
       - uses: actions/checkout@v4
         with:
-          repository: Mrioosts/UniXNU
+          repository: Kerfand/UniXNU
+          ref: d66ba90aa0c596e52a6e7435b9075753f29d3bf7
           path: UniXNU
           submodules: recursive
       - uses: actions/checkout@v4
@@ -76,6 +77,13 @@ jobs:
             [ -f /opt/homebrew/opt/openssl@3/include/openssl/evp.h ] || { echo "missing openssl@3 headers"; ok=0; }
             [ "$ok" = 1 ]
           fi
+      - name: apply kerfand pinned upstream patches
+        working-directory: UniXNU-fuxi
+        run: |
+          scripts/apply-upstream-patches.sh ../UniXNU
+          OS="${{ inputs.os }}"
+          mkdir -p "../UniXNU/profiles/os"
+          ln -sfn "../../../UniXNU-fuxi/os-profiles/$OS" "../UniXNU/profiles/os/$OS"
       - name: platform seed
         if: ${{ !inputs.root_image_only }}
         env:
