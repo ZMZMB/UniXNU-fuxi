@@ -816,6 +816,15 @@ static inline void noteCadence(unsigned k) {
         ('void armVsync() {', 'void armVsync() { __atomic_fetch_add(&fuxi_sync572[0],1u,__ATOMIC_RELAXED); if(vsyncWanted()) __atomic_fetch_add(&fuxi_sync572[1],1u,__ATOMIC_RELAXED);'),
         ('            native_legacy_vsync_notify(this,now,', '            __atomic_fetch_add(&fuxi_sync572[2],1u,__ATOMIC_RELAXED); native_legacy_vsync_notify(this,now,'),
         ("noteEv('V');native_legacy_vsync_notify", "__atomic_fetch_add(&fuxi_sync572[3],1u,__ATOMIC_RELAXED);__atomic_fetch_add(&fuxi_ticks563,1u,__ATOMIC_RELAXED);noteEv('V');native_legacy_vsync_notify"),
+        # GopFramebuffer PR #18 (da567c5): override protectionBits to 0 so
+        # QuartzCore/WindowServer never allocates CPU-unmappable protected
+        # IOSurfaces (backboardd aborts in WSCompositeDestinationCreateWithMetalTexture).
+        ('bool isMainDisplay() override {return primary;}',
+         '''bool isMainDisplay() override {return primary;}
+    // IOMobileFramebuffer::protection_bits() defaults to 0x7, causing QuartzCore/WindowServer to allocate
+    // CPU-unmappable protected IOSurfaces (base == NULL) during protected playback and abort in
+    // WSCompositeDestinationCreateWithMetalTexture. Advertise 0 (no Apple DCP hardware content protection).
+    uint64_t protectionBits() override {return 0;}'''),
     ):
         require(display.count(old) == 1, 'fuxi panel timing: ' + old)
         display = display.replace(old, new)
