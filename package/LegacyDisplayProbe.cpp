@@ -842,7 +842,8 @@ void native_legacy_display_late_probe(void) {
                                     thread_deallocate(dpuDiag);
                             }
                             thread_t stallDiag = nullptr;
-                            if (false && kernel_thread_start(fuxiStallDiagThread, nullptr, &stallDiag) == KERN_SUCCESS)
+                            // fuxi diag: re-enabled for the Settings/SpringBoard sig6 reboot hunt; emits [fuxi-snap]/[fuxi-ui] after a 35s delay.
+                            if (kernel_thread_start(fuxiStallDiagThread, nullptr, &stallDiag) == KERN_SUCCESS)
                                 thread_deallocate(stallDiag);
                         }
                         sheng_thermal_probe();
