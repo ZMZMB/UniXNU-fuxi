@@ -31,13 +31,18 @@
 
     memory@80000000 {
         device_type = "memory";
-        // Single contiguous XNU handoff window (verified 8 GiB slice 0x8c0004000..0xac0004000
-        // inside the contiguous 9 GiB high DRAM bank 0x8c0000000..0xb00000000 on 12 GB fuxi,
-        // staying 926 MiB below the first high dynamic reservation mem_dump_region@0xafa000000).
-        // Full Android RAM banks: 0x80000000+0xe00000, 0x811d0000+0x56e30000,
-        // 0xd8140000+0x20000, 0xe7cb0000+0x18350000, 0x880000000+0x39d00000,
-        // 0x8b9f00000+0x1e00000, 0x8c0000000+0xc0000000, 0x980000000+0x180000000.
-        reg = <0x8 0xc0004000 0x2 0x00000000>;
+        // 8+256 fuxi on V816.0.3.0.UMCCNXM exposes only a 5 GiB high bank
+        // 0x8c0000000..0x9ffffefff; its first tail reservation starts at
+        // 0x9efb00000. Hand XNU the clean 4.745 GiB window
+        // 0x8c0004000..0x9efb00000 (size 0x12FAFC000). The upstream 12 GiB
+        // window 0x8c0004000..0xac0004000 (size 0x200000000) crossed real
+        // DDR end 0xa00000000 by ~3 GiB and cannot be used on 8 GiB units.
+        // Upstream 12 GB Android RAM bank record (reference only):
+        // 0x80000000+0xe00000, 0x811d0000+0x56e30000, 0xd8140000+0x20000,
+        // 0xe7cb0000+0x18350000, 0x880000000+0x39d00000,
+        // 0x8b9f00000+0x1e00000, 0x8c0000000+0xc0000000,
+        // 0x980000000+0x180000000.
+        reg = <0x8 0xc0004000 0x1 0x2FAFC000>;
     };
 
     reserved-memory {
