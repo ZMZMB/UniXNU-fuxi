@@ -1245,8 +1245,12 @@ void wifiStack(volatile uint32_t *m, uint64_t barBytes) {
     const int control = controlStart();
     if (control) native_wifi_logf(3, "wifi: control endpoint registration failed: %d", control);
     const int r = nw_wifi_start(&plat, &board);
+#ifdef FUXI_WIFI_HAVE_AWDL_EVENTS
+    // The pinned Mrioosts Ath12k ABI can predate the AWDL coex event callback; when absent,
+    // the 2.4G STA poll below still feeds fuxiSta24/fuxi_wifi_coex_active().
     const nw_wifi_awdl_events events = {nullptr, nullptr, fuxiAwdlCoex, nullptr};
     if (!r) nw_wifi_awdl_set_events(&events);
+#endif
     uint64_t nextCoex = 0;
     st[0] = r ? (uint32_t)(0x80000000u | (uint32_t)(-r & 0xffff)) : 21;
     bool netDone = false;
