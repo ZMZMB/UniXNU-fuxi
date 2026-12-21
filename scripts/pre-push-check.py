@@ -67,8 +67,18 @@ def check_configs():
         raise CheckFailure(f'board.toml kernel_args too long: {len(cmdline)} bytes (limit < 1000)')
     if 'vermeer-root-partition=unixnu' not in kernel_args:
         raise CheckFailure('board.toml missing vermeer-root-partition=unixnu (safety guard against Android userdata)')
-    if board.get('userdata', {}).get('first_lba', 0) < 87630592:
-        raise CheckFailure('board.toml [userdata].first_lba overlaps Android userdata (< 87630592)')
+    userdata = board.get('userdata', {})
+    expected_userdata = {
+        'first_lba': 40879099,
+        'last_lba': 61850618,
+        'lba_bytes': 4096,
+    }
+    for key, expected in expected_userdata.items():
+        if userdata.get(key) != expected:
+            raise CheckFailure(
+                f'board.toml [userdata].{key}={userdata.get(key)!r} must be {expected} '
+                'for the verified 80 GiB fuxi unixnu partition'
+            )
 
     fixup_re = re.compile(r'^[A-Za-z0-9._-]+,[0-9a-fA-F]+,[0-9a-fA-F]{8},[0-9a-fA-F]{8}$')
     for fx in board['payload'].get('text_fixups', []):
