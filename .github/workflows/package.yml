@@ -51,6 +51,7 @@ jobs:
           submodules: recursive
       - name: fuxi 8g dram window
         if: ${{ !inputs.root_image_only }}
+        working-directory: UniXNU-fuxi
         run: python3 scripts/apply-fuxi-8g-dram.py ../uefi-fuxi
 
       - name: tools
