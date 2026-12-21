@@ -141,7 +141,7 @@ kernel_args = [
   "kt_fixed_zones=120",
   "-no_slto_panic",
   "sched_preemption_disable_debug_mode=0",
-  "interrupt-masked-debug-mode=0",
+  # interrupt-masked-debug-mode=0 is not parsed here; fuxi-interrupt-masked-off.patch forces HYGIENE OFF.
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
@@ -168,7 +168,10 @@ kernel_args = [
   "offline-legacy-transfer=1",
   "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4",
-  "vsync=60",
+  "vsync=120",
+  "vsync-fixed=1",
+  "ca-triple-buffer=1",
+  "ca-free-wakeup=1",
   "offline-key-events=1",
   "aks=1",
   "aks-sls=3",
@@ -182,7 +185,7 @@ kernel_args = [
   "gpu-dcvs=1",
   "gpu-addon=1",
   "qcom-usb-debug=1",
-  "qcom-usb-ctl=1",
+  # "qcom-usb-ctl=1",
   "fuxi-touch=4",
   "offline-hid-input=1",
   "offline-hid-home=1",
@@ -194,7 +197,7 @@ kernel_args = [
   "cpufreq=4",
   "cpufreq-boost=1",
   "bluetooth=1",
-  "appsync=1",
+  "audio=5",
 ]
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 
@@ -220,8 +223,11 @@ confirm_args = ["data-reset=1", "data-reset=2"]
 [payload.adt]
 # Supply the board's identity seed through --unique-chip-id.
 unique_chip_id = "required"
-# 8 GiB V816 clean XNU window size is 0x12FAFC000; own a 2 MiB-aligned
-# 0x12F800000 (~4.742 GiB), backed off one block for handoff reservations.
+# 8 GiB physical fuxi; V816 high RAM ends at 0x9ffffefff. Keep the verified
+# clean XNU window and 2 MiB-aligned owned size (~4.742 GiB). Upstream's
+# 0x280000000 + excluded/outside adoption chain is tuned for 12 GB units and
+# additionally depends on DarwinBoot outside-kept handoff changes; it is not
+# enabled for this 8G window until the full low/high iomem banks are measured.
 owned_memory_size = 0x12F800000
 packed_data_ramdisk = true
 persistent_data = true

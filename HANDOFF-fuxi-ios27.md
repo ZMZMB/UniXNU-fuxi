@@ -1,6 +1,6 @@
 # UniXNU Xiaomi 13 (`fuxi`) iOS 27.0.1 完整交接文档
 
-> **当前交接见文末「Round 595–598 自动亮度与传感器修复」。蓝牙扫描修复（586/587）、手电筒修复（589）、文件应用闪退修复（593/594）及自动亮度修复（596–598，干净镜像 `images/boot-ios27-round598.img`）均已真机验证，无探针与 `logdump`，GPS 暂停。** 设备已返回 `fastboot`。
+> **当前交接见文末「Round 605–620 GPS（GNSS + QMI LOC + `locationd` + CoreLocation）修复」与「Round 621–625 天气应用（Weather / NativeMetal）排查记录（暂存）」。蓝牙扫描修复（586/587）、手电筒修复（589）、文件应用闪退修复（593/594）、自动亮度修复（596–598）及 GPS + `locationd` 修复（605–620，干净镜像 `images/boot-ios27-round620.img`，已推送至 `kerfand/main` `f241c32`）均已完成，无探针与 `logdump`，背光开启；天气 NativeMetal 排查按要求暂存待续。**
 > **历史相机记录见 Round 468–502。** Round 477 正式 HAL 可在相机内切换主摄与前摄，主摄仍暗，录像未验收。仅用 fastboot boot 临时启动。
 > **早期里程碑**：GPU 驱动换成 NativeMetal ✅ / 抖音视频正常播放 ✅ / 自动旋转、指南针 ✅ / 横屏与亮度 ✅ / UEFI 支持按键 ✅ / 手电筒底层硬件已点亮（UI 入口待接通）/ 相机 4 颗传感器已上电识别
 > **工作目录**：`/Users/kerfand/UniXNU-Fuxi-iOS27`  
@@ -882,3 +882,244 @@ fastboot devices
   - Round 598 干净终版（`images/boot-ios27-round598.img`，舞台目录 `work/sns598/stage598`）：
     - 正常启动并解锁，`CBD.init disableSync=1`、`CBD.start disableSync=1`、`DisplayBrightnessAuto=1.000`、`AppleARMBacklight` 120Hz 与背光正常点亮，`TCS3720ALSPRX` 实时上报真实 lux（`light 86`）；
     - 探针与 `FXLOG` 行数严格为 **0**，设备已安全返回 `fastboot`（`92442d3d`）。
+
+## Round 605–620 GPS（GNSS + QMI LOC + `locationd` + CoreLocation）修复（当前交接）
+
+**已修复并完成干净终版构建与日志验收（干净镜像 `images/boot-ios27-round620.img`，SHA-256 `bbdc2e11d218d94ddedf43905462d0c71b9eca80dc25483704d43075b7198478`，舞台目录 `work/gps620/stage`），无探针与 `logdump`（`FXLOG=0`），`unixnu.toml` 保持 2694 字节未改（保留 `thid_should_crash=0` 与 Round 572–598 全部优化和修复），背光正常开启，保持 `com.apple.CommCenter` 禁用（无蜂窝/SIM）。**
+
+- **MPSS / GNSS 硬件子系统拉起修复（Round 605–611，备份在 `backup/gps605/`–`backup/gps611/`）**：
+  1. **RPMh 代理供电轨与 SPI 5 冲突**：`FuxiModemProbe.cpp` 的 `voteRails()` 改用 `AppsSmmuLock` + 轮询共享 TCS 2 完成（`rscTcsComplete`），不再开启 `RSC_DRV_IRQ_ENABLE` bit 2（消除 CPU 0 SPI 5 电平中断风暴），跳过破坏 `MC0` DDR 带宽的 `voteIpaClock()`，并移除重复的 SPI 5 注册。
+  2. **AOP QMP 邮箱复用**：由 `AdspProbe.cpp` 导出 `fuxi_adsp_qmp_send()`，供 `FuxiModemProbe.cpp` 复用已握手的 AOP QMP 邮箱（移除空指针 `gOwner.qmp` 路径与无条件首次 `QCOM_SCM_PAS_SHUTDOWN`）。
+  3. **PAS 元数据低 4 GiB 物理地址与 WC 拷贝**：`modem_dtb`（PAS 38）要求 `< 4 GiB` 物理地址且 `0x81480000`（TZ `RSRV0`）会触发 EL2/XPU 复位；改用 `cdsp_region` 未使用尾部（`0x9cc00000` / `0x9cc04000`），并在 `loadSegments()` 使用 8 字节 `volatile` 的 `copyWc`/`zeroWc` 避免 WC `DC ZVA` 卡死。
+  4. **默认启用与启动加速**：`fuxi_gnss_start()` 默认 `mode=1`（无需额外 boot-arg），并将 `ownerThread` 启动延时从 `15s` 缩至 `2s`；静默 `fuxi_modem.c` 中每包 TFTP 刷屏日志。
+- **QMI LOC `0x10` 客户端 + `FuxiGnss` IOKit 发布 + `locationd` / CoreLocation 桥接（Round 612–614，备份在 `backup/gps612/`–`backup/gps614/`）**：
+  1. `UniXNU-fuxi/package/gnss/fuxi_modem.c`：
+     - 新增专用 QRTR 客户端端口 `0x4008` 对接 SM8550 QMI LOC 服务（`service 0x10`, `node=0 port=125 instance=2`）；
+     - 定位并修复 SM8550 `QMI_LOC_REG_EVENTS`（`0x0021`）`err=48`（`QMI_ERR_INVALID_ARG`）：补齐高通新平台必需的 `AFW` 客户端识别 TLV（`0x10` Client String ID = `"AFW"`、`0x11` Client Type = `1` `QMI_LOC_CLIENT_TYPE_AFW`）；
+     - 注册 `POSITION_REPORT | GNSS_SV_INFO`（`0x0021`），下发 `QMI_LOC_SET_OPERATION_MODE`（`0x004A`, `STANDALONE=4` 纯独立星历搜星，不依赖蜂窝/SUPL）、`QMI_LOC_INJECT_UTC_TIME`（`0x0038` 注入 AP 日历时间加速冷启动 TTFF）与 `QMI_LOC_START`（`0x0022`, 1Hz 周期定位）；
+     - 无浮点指令（全整数 + IEEE-754 位模式存储，兼容 `-mgeneral-regs-only`）解析 `0x0024`（位置报告）与 `0x0025`（卫星列表，修复 SNR 有效位 `1 << 7 = 0x80`），串口严格不打印原始经纬度。
+  2. `UniXNU-fuxi/package/gnss/FuxiModemProbe.cpp`：发布带 `NativeSandboxGrantAll=true` 的 `IOService` `"FuxiGnss"`，实时更新 88 字节 `"fuxi-gnss-fix"` `OSData` 属性。
+  3. `UniXNU-fuxi/package/BootWatchdogPolicy.c`：从 `lite_jobs[]` 移除 `com.apple.locationd`（保留 `com.apple.CommCenter` 禁用）。
+  4. `UniXNU-fuxi/package/fuxi-sensord.m` & `UniXNU-fuxi/scripts/pack-sensord.sh`：为 `fuxi-logdump` 增加 `com.apple.locationd.simulation` 权限，独立后台队列 1Hz 读取 `FuxiGnss` `"fuxi-gnss-fix"` 并通过 `CoreLocation` `CLSimulationManager` 将有效实时 GNSS 定位喂入 `locationd` 供所有 iOS 27 应用使用（TrustCache 7 模块 `ver=2`，`mod 6` `179 -> 180` 排序）。
+- **Round 408 `locationd` 崩溃致 App Store 白屏根因定位与修复（Round 615–620，备份在 `backup/gps616/`、`backup/gps620/`）**：
+  1. **根因定位（`FXLOG` + `sheng-exc` + `.ips` 崩溃报告 + `libdispatch` 反汇编）**：启用 `locationd` 后，App Store 打开白屏并触发 `0x8BADF00D` watchdog 超时；实测发现 `locationd` 并非单纯死锁，而是每次启动约 5.8 秒后在 `LocationSupport` 的 `Cohort:0` 共享队列（`_dispatch_lane_serial_drain`，`libdispatch.dylib + 0xa6b8`）对 `__ptrauth_objc_isa_pointer`（`0x6ae1`）校验失败触发 FPAC 崩溃（`OS_REASON_PAC_EXCEPTION` `ns=28` `code=0x105` `subcode=0xdac11a30`），反复崩溃重启导致等待定位响应的 App 卡死白屏。
+  2. **修复**：在 `UniXNU-fuxi/patches/xnu/fuxi-appleid-compat-inject.patch` 将 `/usr/libexec/locationd` 加入注入名单，并在 `UniXNU-fuxi/package/FuxiAppleID.mm` 中新增仅针对 `locationd` 的轻量钩子（不加载任何 Apple ID / Store 钩子），挂钩 `+[CLAutoCohortUtilities computeAutoCohortMapWithStarterGraph:]` 返回 `@{}` 与 `+[CLAutoCohortUtilities enableAutoCohortingForProcessAtPath:]` 空实现，禁用自动 Cohort 合并。
+- **真机实测（Round 620 干净终版 `images/boot-ios27-round620.img`）**：
+  - `FUXI_STAGE 1/4 modem`、`FUXI_STAGE 2/4 qrtr` 一次通过，无任何重启/异常；
+  - `[gnss] LOC available node=0 port=125 instance=2`、`QMI_LOC resp 0x0021 / 0x004a / 0x0038 / 0x0022` 全部返回 **`result=0 err=0`**，`[gnss] QMI_LOC session active`，1Hz `0x0024` POS 与 `0x0025` SV 报告持续上报；
+  - `[gnss] published IOService FuxiGnss` → `[fuxi-sensord] gnss: connected to FuxiGnss IOService` → `[fuxi-sensord] gnss: CLSimulationManager ready`；
+  - `[fuxi-appleid-inject] pid=72 locationd -> /usr/lib/libFuxiAppleID.dylib` 生效，`locationd[72]` 持续运行 100+ 秒 **0 次 FPAC 崩溃 / 0 次退出**，0 `FXLOG`（待回连后复验 App Store 界面）。
+  - 以上全部改动已推送至 `kerfand/main`（commit `f241c32`；本地代理 `http://127.0.0.1:10808`）。
+
+## Round 621–625 天气应用（Weather / NativeMetal）排查记录（暂存，待继续）
+
+**当前干净基线仍为 `images/boot-ios27-round620.img`（舞台目录 `work/gps620/stage`，无探针/无 `FXLOG`）；以下为天气 App 切换 NativeMetal 后卡死/复位的阶段性定位与修复记录，按要求暂存以便后续接续。**
+
+- **已修复问题 #1（`custom_mesh_vert` AIR 编译失败：`Cmp missing SSA operand`）**：
+  - **根因（Round 621 探针 + 主机 `work/nm-host/nmt` 复现）**：`work/ref/foxnm/cpp/air-to-nir/src/air_to_nir.cpp` 中 `can_materialize_buffer_va()` / `materialize_buffer_va()` 仅允许 `AirStage::Compute`，导致 Weather VFX 的 `custom_mesh_vert`（Vertex 阶段）对 `[[buffer(N)]] == nullptr` 做指针比较时编译失败（`status=-7`）。
+  - **修复与备份（备份在 `backup/weather621/`）**：
+    - `work/ref/foxnm/cpp/air-to-nir/src/air_to_nir.cpp`：为 `AirStage::Vertex` 与 `AirStage::Fragment` 开启 `can_materialize_buffer_va` / `materialize_buffer_va`；主机 `work/nm-host/nmt`（已支持自动填充 function constants）实测 `custom_mesh_vert` 编译 `status=0`，`weatherui.metallib` 编译通过 25/26（剩余 1 个需运行时 `MTLLinkedFunctions` `applySystemTreatments`）。
+    - `work/ref/foxnm/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm`：在 `NMV2RenderPipelineState` 新增 `_vsUsesBufferVaTable` / `_fsUsesBufferVaTable`，并在 `prepareStageBindless()` 中为 Vertex / Fragment 阶段填充 `NM_A740_SLOT_BUF_VA_TABLE`（slot 31）。
+    - Round 622 真机验证：Weather 全程 **0 次 `AIR compile failed`**。
+- **未决问题 #2（打开天气后仍触发卡死 / SoC 硬件复位 `==== serial lost ====`）**：
+  - **现象与线索（Round 621–624）**：
+    - `etc/logdump/processes.txt` 改为 `!Weather`（静默模式，仅输出 `fuxi-web` 探针，彻底过滤 `CFPrefs` 刷屏）；
+    - Round 623/624 确认首条 VFX 计算着色器 `Part2D_CurlNoise`（`FXCOMMIT #1`）及后续数十次纹理上传均正常完成，随后创建 `gpu depth pyramid fmt=260 16x16 mips=4 layers=1 usage=0x5`（`fuxi r411` tiled `6_3` 深度金字塔）并完成 shader cache 查询（`FXCACHE q=32..64`），紧接着在**尚未出现任何 3D 绘制（`FXRPSO` / `FXDRAW` 均为 0）**之前即发生卡死/串口断开（`==== serial lost ====`，重启后 `fuxi box` 无内核 panic、`SDAM reboot reason 00 -> 04`）。
+  - **已就绪的下一轮诊断镜像与临时修改**：
+    - `work/nm-ios/build-fox.py`（原版已备份至 `backup/weather623/build-fox.py.orig`）：`NMPROBE=1` 分支已加入仅针对 `Weather` 进程的全提交 70ms 落盘延时 + fence 等待 + `FXRP` / `FXDRAW` / `FXDISP` / `FXRPSO` / `FXCPSO` / `FXCOMMIT-PRE` / `FXCOMMIT-DONE` 探针，已打包为 `images/boot-ios27-round625.img`（后续恢复排查可直接用该镜像复现定位精确触发点；若需出干净包，编译 `work/nm-ios/build-fox.py` 时不设 `NMPROBE=1` 即可自动不含任何探针）。
+  - **提取的离线测试资产**：`work/weather621/libs/default.metallib`（VFX）与 `weatherui.metallib`（WeatherUI）。
+
+## Round 631–637 帧率、息屏功耗与发热优化（最新实测）
+
+**干净镜像 `images/boot-ios27-round637.img`（SHA-256 `4f1b1bbe4cdc90e88555bce452dfe2229bce62bcb1d03bae94dfc6afe903f62d`，舞台目录 `work/perf637/stage`），无探针与 `fuxi-stat` 刷屏（`FXLOG=0`），`unixnu.toml` 保持 2694 字节未改，保留 Round 572–620 全部修复，设备已安全返回 `fastboot`。原文件备份均在 `backup/perf631/`。**
+
+- **息屏功耗与发热优化（大幅达标 ✅）**：
+  - `UniXNU/drivers/ArmCpu/ArmCpu.cpp`：默认开启 `armcpu-psci-idle=1`（息屏 `panel_off=1` 时对全部 7 颗从核 CPU 1–7 执行 PSCI `0x40000004` 核心下电；Round 631 验证亮屏自适应 `mode=2` 会引入 200ms 唤醒卡顿，故选用 `mode=1`）。
+  - `UniXNU-fuxi/package/CpuFreqProbe.cpp`：息屏时停泊全部 Gold+Prime 大核（`wantRecMask = 0x07` 仅保留 E 核 `cpu0-2`）、L3 与 Gold/Prime 压至最低 OPP（`voteL3Level(true)`）、Silver 限制 `≤ 844 MHz`、立即释放 DDR/LLCC 带宽（`memTier = 0`）、轮询拉长至 `100 ms` 并支持事件唤醒（`fuxi_cpufreq_touch_wake`）。
+  - `UniXNU-fuxi/package/GpuPowerProbe.cpp`：息屏时 GPU 强制降至 `220 MHz (lvl 1)`、轮询拉长至 `200 ms`，亮屏保持 `gpu-dcvs-min = 3`（348 MHz）并支持触摸 0 延迟唤醒（`fuxi_gpu_touch_wake`）。
+  - `UniXNU-fuxi/package/FuxiTouchProbe.cpp`：硬件触摸与 USB 手势在按下时立即唤醒 CPU/GPU 调频线程（消除 0–16ms 唤醒滞后）。
+  - `UniXNU-fuxi/package/FuxiBacklight.cpp` & `UniXNU-fuxi/package/gnss/fuxi_modem.c`：息屏发送 MIPI-DSI DCS `0x28`（Display OFF，亮屏 `0x29`）并发送 `QMI_LOC_STOP`（`0x0023`）暂停 1Hz GNSS 搜星（亮屏自动 `QMI_LOC_START` 恢复，且将日常 `[gnss]` 串口输出降频至 60s 消除串口锁抖动）。
+  - **实测对比（Round 629 基线 vs Round 631/632 静置 60 秒息屏）**：
+    - 息屏电池放电电流：**`-241 mA`（~3.15 W）→ `-23 ~ -48 mA`**（电池放电降幅 >80–90%，节省约 0.9 W）；
+    - 息屏核心温度：**`56.0°C` → `43.8°C`**（**-12.2°C**）；亮屏静置温度 **`45.7°C`**（`cpu 1%`、`fps 0`）；
+    - 息屏调频唤醒频率：**`119.5 / 117.6` 次/2s → `19.8 / 9.9` 次/2s**（6x–12x 降低），PSCI 从核下电 0 错误。
+- **帧率优化实测与剩余瓶颈（`work/perf560/bench.py` 三轮往返）**：
+  - `UniXNU-fuxi/package/FuxiAppleID.mm`（仅 `SpringBoard`）：挂钩 `CADisplayLink` / `CAAnimation` / `UIUpdateLink` 的 `setPreferredFrameRateRange:`，仅将明确请求的 `20 <= preferred < 120`（如桌面滑动尾段 30Hz / 33.3ms）提升至 120Hz，严禁触碰 `preferred == 0`（实测触碰 `preferred == 0` 会命中常驻动画导致持续刷帧、升温及控制中心 200ms 卡顿）。
+  - **对比结果**：
+    - **桌面左右滑**：基线 `70.63 FPS` → **`96.13 – 100.90 FPS`**（单向滑回达 `109–115 FPS`，提升 +25~30 FPS；距 105 平均仍差 ~5–9 FPS，原因在于滑动结束前的 41–99ms 尾段间隔）；
+    - **设置内滚动**：**`109.63 – 117.71 FPS` ✅**；
+    - **打开设置往返**：返回桌面 **`106–114 FPS` ✅**，但点击设置图标到缩放动画启动之间存在 `SpringBoard -> runningboardd -> Preferences` 场景激活等待（`worst_us = 132–240 ms`，计入 1 秒分母导致往返均值约 `90–94 FPS`）；
+    - **下拉控制中心往返**：静置低温下 **`93.96 FPS`**（`worst_us = 24.8 ms` 无大卡顿；需进一步在 `NativeAdrenoMetal` / `NativeLegacyDisplay` 渲染与三缓冲回收路径上压缩约 1–2ms/帧以消除 ~20 帧 16.7ms 掉帧，达成稳定 ≥105 FPS）。
+
+## Round 638–641 真手桌面滑动卡顿根因消除（当前最新干净镜像）
+
+**当前最新干净镜像：`images/boot-ios27-round641.img`（SHA-256 `8684e1858bb0a82f1cd54907caf33b890c58515488f5fc79971c3b586e7e5d04`，舞台目录 `work/perf641/stage`，197,144,576 字节），`FXLOG=0`（传感器/GNSS 正常且自动清理残留 `relay`/`processes.txt`）、`backupd=0`、`unixnu.toml` 保持 2694 字节未改，保留 Round 572–637 全部优化与修复，设备已安全返回 `fastboot`。原文件备份均在 `backup/perf631/`。**
+
+- **根因定位（Round 639 `NativeAdrenoMetal` 探针 + Round 640 实测）**：
+  1. `NativeAdrenoMetal` 自身不是主瓶颈：`backboardd` 单帧 GPU 仅 `2.91–3.84 ms`、CPU commit `0.30–1.28 ms`，0 次 `FXSHADOW-PREP`/`FXCPUBLIT-IDLE`/`FXCOMPILE` 卡顿；桌面滑回偶发的 `99.1 ms` 是第 1 页时钟图标空闲 10Hz 滴答。
+  2. **真手滑动"卡卡的"三大真实根因**：
+     - **`cameracaptured[64]` 开机冷编译风暴**：`fuxi-metal-cache-access.patch` 仅放行 `uid == 501 || uid == 0`，而 `cameracaptured` 以系统守护进程 UID 运行导致 `nmv2-air-cache writable=0`，每次开机持续 150+ 秒满载 CPU 冷编译 992 个 Metal 着色器（期间桌面直接跌至 `28.15 FPS`、`worst = 711.6 ms`）；
+     - **`FuxiTouchProbe.cpp` FTM5 FIFO 批处理丢点**：`drain()` 调用 `fts_touch_apply_events()` 将单次 FIFO 多条事件折叠为 1 次 `publish()`，实测真手滑动丢失 25–30% 触摸采样；
+     - **`BootWatchdogPolicy.c` 漏禁 `com.apple.backupd` 等后台进程**：`com.apple.backupd` 反复 `sig 6` 崩溃重启并在滑动期间触发 dyld 共享缓存 unnest；此外 Round 639 在持久化分区残留的 `/private/var/ngpu/etc/logdump/relay` 导致 `FXLOG` 后台狂拉 97 万条 `os_log`。
+- **修复内容**：
+  - `UniXNU-fuxi/patches/xnu/fuxi-metal-cache-access.patch` & `work/nm-ios/build-fox.py`（同步至 `UniXNU-fuxi/scripts/nativemetal/build-fox.py`）：放行 `uid <= 501` 与 `/private/var/tmp/org.unixnu.metal`，将 `cameracaptured` 指向 `/private/var/tmp/org.unixnu.metal/cameracaptured-air-cache`（`1777` 重启保留、归属自身 UID 无 DAC 冲突），第 1 次启动写盘缓存后后续重启热缓存秒过；
+  - `UniXNU-fuxi/package/FuxiTouchProbe.cpp`：`drain()` 改为逐事件 `fts_touch_apply()` 并在每个有效移动事件上立即 `publish()`，实现 1:1 零丢点上报；
+  - `UniXNU-fuxi/package/BootWatchdogPolicy.c`：`lite_jobs[]` 增禁 `com.apple.backupd`、`momentsd`、`adprivacyd`、`fitnesscoachingd`、`metrickitd`、`symptomsd-diag`、`ASPCarryLog`（完整保留 Apple ID、App Store、FairPlay、`locationd`、`cameracaptured`、音频、Wi-Fi、蓝牙）；
+  - `UniXNU-fuxi/package/FuxiBacklight.cpp`：亮屏非强制更新增加 `±12` 死区与 `33 ms` 限频，并将 `dsiSend()` >200µs 等待改为 `IOSleep(1)`；
+  - `UniXNU-fuxi/package/fuxi-logdump.m`（`FUXI_SENSORS_ONLY=1`）：启动时自动 `unlink` 残留的 `relay`/`processes.txt`/`als_sweep`，彻底清零 `FXLOG`（保留全部传感器与 GNSS）。
+- **真机实测对比（开机第 100 秒同时间点，3 轮往返 `bench.py`）**：
+  - **`desktop` 桌面左右滑**：Round 640 `28.15 FPS` (`worst = 711.6 ms`) → **Round 641 `98.89 FPS` (`worst = 91.4 ms`，单次最高 `105.3 FPS`)**；
+  - **`settings` 设置↔桌面**：Round 640 `73.39 FPS` (`worst = 554.2 ms`) → **Round 641 `87.61 FPS` (`worst = 298.2 ms`，返回最高 `102.7 FPS`)**；
+  - **`control_center` 控制中心↔桌面**：Round 640 `75.45 FPS` (`worst = 289.6 ms`) → **Round 641 `89.15 FPS` (`worst = 173.8 ms`，返回最高 `110.4 FPS` / `worst = 16.6 ms`)**；
+  - **`settings_scroll` 设置滚动**：Round 640 `106.34 FPS` → **Round 641 `111.73 FPS` (`worst = 41.4 ms`)** ✅；
+  - **日志验收**：`FXLOG=0`、`backupd=0`、`[fuxi-sensord] sensor-only build, relay marker=0`，全部传感器与 GNSS 正常。
+
+## Round 642–643 清理无用探针、关闭 `logdump` 与开机着色器完整性自检/自动编译（最新干净镜像）
+
+**当前最新干净镜像：`images/boot-ios27-round643.img`（SHA-256 `be665a48522fffba0e5e8dbfb7402d6ccaaac9c939aece13c7ef1c47ea9f2575`，舞台目录 `work/perf643/stage`，197,144,576 字节），无探针、`FXLOG=0`、`backupd=0`、`unixnu.toml` 保持 2694 字节未改，保留 Round 572–641 全部优化与修复，设备已安全返回 `fastboot`。**
+
+- **去除无用探针与彻底关闭 `logdump`**：
+  - `work/nm-ios/build-fox.py` & `UniXNU-fuxi/scripts/nativemetal/build-fox.py`：移除 `fx-dump.inc`（Weather AIR 导出探针）与 `fx-draw.inc`（抖音/B 站逐次 draw 视频纹理探针），减少渲染热路径开销（PAC 审计通过，`NM CDHash=75f5720a...`）。
+  - `UniXNU-fuxi/package/fuxi-logdump.m`（`FUXI_SENSORS_ONLY=1`）：完全关闭 `LoggingSupport` / `FXLOG` 中继，启动时自动删除持久化分区残留的 `relay`/`processes.txt`/`als_sweep`，同时完整保留传感器与 GNSS（`CLSimulationManager`）。
+- **开机着色器缓存完整性校验与自动全量预编译（`UniXNU-fuxi/package/FuxiShaderCacheCheck.m`）**：
+  - 并将 `cameracaptured` 缓存从重启会被清理的 `/private/var/tmp` 迁至持久化目录 `/private/var/mobile/Library/Caches/org.unixnu.metal/cameracaptured-air-cache`（由 `fuxi-sensord` 开机自动 `chmod 0777`，并由 `fuxi-metal-cache-access.patch` 对 `uid <= 501` 放行）。
+  - 每次启动在低优先级后台线程（`QOS_CLASS_UTILITY`）自动执行：
+    1. 计算当前 `NativeAdrenoMetal` 二进制指纹并与完成清单 `/private/var/mobile/Library/Caches/org.unixnu.metal/.fuxi-shader-complete` 比对；
+    2. 遍历系统缓存（`NativeAdrenoMetalV2-air-cache`）与相机缓存（`cameracaptured-air-cache`），清理残留 `.tmp` 文件，并逐文件校验 128 字节 `NMAC` 头与完整 `SHA-256` 校验和（损坏文件自动删除）；
+    3. **全部完整则直接跳过编译**；若缺失清单、驱动更新、存在损坏/残留 `.tmp` 或条目缺失，则自动执行一次后台全量预编译（遍历 `QuartzCore`/`CoreImage`/`CoreUI`/`RenderBox`/`MaterialKit`/`UIKitCore`/`SpringBoardUI`/`SpringBoardHome`/`SpringBoard.app` 共 19 个系统 `.metallib`）并原子写入 `.fuxi-shader-complete`。
+- **双路径真机验收**：
+  - **缺失/更新触发全量编译**：`[fuxi-shaders] full compile finished: libs=19/25 funcs=4747 ok=336 sys_valid=1261 cam_valid=693 corrupt=0 (127.7s)`；
+  - **完整重启自动跳过**：`[fuxi-shaders] cache complete & verified: sys=1261 cam=693 (0 corrupt, 20258 ms) — skipping compile`，全程 `FXLOG=0`、`backupd=0`、传感器与 GNSS 正常。
+
+## Round 644 快充（PD / PPS / MiPPS）与平台睡眠（`platform-sleep=1`）修复（最新干净镜像）
+
+**当前最新干净镜像：`images/boot-ios27-round644.img`（SHA-256 `63f5cd9a57b0bf0914ae01285960abd0310fbbd9f63a818a10793fec7e336f50`，舞台目录 `work/power644/stage`，197,144,576 字节），无探针、`FXLOG=0`、`backupd=0`、`unixnu.toml` 保持 2694 字节未改，保留 Round 572–643 全部优化与修复，设备已安全返回 `fastboot`。原文件备份均在 `backup/power644/`。**
+
+- **PD / PPS / MiPPS 快充修复（对照 `unixnu.com/zh/porting/power#sheng-charging` 与上游 `UniXNU-sheng` / `QcomDwc3`）**：
+  - `UniXNU-fuxi/drivers/QcomDwc3/QcomUcsi.h`：升级至上游 UCSI 1.2/2.0 状态机（完整 `PPM_RESET -> GET_CAPABILITY -> GET_CONNECTOR_CAP -> GET_CONNECTOR_STATUS -> SET_NTFY_ENABLE` 初始化、UCSI 6.5.4 `ACK_CC`/`ACK_CI` 分离、6.5.2 `CCI_BUSY` `CANCEL`、异步 `IND_READ` 清理与修正版 `SET_UOR(DFP/Host)` 数据角色切换，解决 MiPPS SVID `0x2717` 发现与 `ChargeHostRole` 失败问题）。
+  - `UniXNU-fuxi/package/ShengChargeAuth.{c,h}`：升级至上游与 `SharkyWoA qcom_battmgr_mipps.c` 对齐的最新版状态机（支持先检查 `PdVerified`/`FastchgMode`、单电量计平滑跳过从电量计失败继续推进 PD/PPS/MiPPS、完善 VDM5 500ms 延迟与 3 次 MiPPS 重试）。
+  - `UniXNU-fuxi/package/ShengBattery.cpp`：每次 PD/PPS/MiPPS 认证完成输出单行 `[fuxi-charge]` 诊断汇总（零日常刷屏）。
+- **平台睡眠修复（对照 `unixnu.com/zh/porting/power#sheng-平台睡眠` 与上游 `ShengSleep.cpp`）**：
+  - `UniXNU/drivers/ArmCpu/ArmCpu.cpp`：默认开启 `platform-sleep=1`（仍可通过 `platform-sleep=0` 关闭），挂载 `arm64_platform_sleep_hook = &armcpuPlatformSleep`（从核 `PSCI CPU_OFF`，主核等待唤醒源/定时器并支持核心级深睡 `0x40000004`）。
+  - `UniXNU-fuxi/package/FuxiSleep.cpp` & `ShengSleep.h`：注册电源键唤醒源（PMK8550 PON，SPMI PDC pin 1，SPI 481 / `INTID 513`）、睡眠期 TLMM AP 路由 GPIO 中断掩码保存与恢复、10 秒看门狗回调、默认安全核心级深睡 `platform-sleep-psci=0x40000004` 以及 `IOPMrootDomain` `registerSleepWakeInterest` 休眠/唤醒联动（休眠静默触摸/CPUFreq/GPU/GNSS，唤醒恢复并 `claimSystemWakeEvent`/`requestUserActive`）。
+  - `UniXNU-fuxi/package/FuxiButtonProbe.cpp`：移植 `sheng_buttons_sleep_check()`（检测 PON `RT_STS | LATCHED` bit 7 并清除非电源键 SPMI 中断，唤醒后吞咽本次电源键按下与释放避免立即再次锁屏）。
+  - `UniXNU-fuxi/package/FuxiHwdt.inc.c`：导出 `boot_reset_watchdog_ping()`（每 10 秒喂 Gunyah 看门狗）与 `boot_reset_watchdog_sleep_suspend()`/`resume()`（深睡期间禁用/恢复 Gunyah 看门狗并暂停 stall-watch 防止唤醒误触发 panic）。
+  - `UniXNU-fuxi/package/FuxiTouchProbe.cpp`：新增 `fuxi_touch_sleep_quiesce()`，休眠前通过 seqlock 安全释放所有活跃屏幕触点。
+- **真机启动验收**：
+  - `[fuxi-buttons] armed: arbiter=0x70000001 apids=768 pon_apid=560 gpio_apid=583 pdc=0x30000 initial=0x0`；
+  - `[fuxi-sleep] ready: wake power (intid 513), psci=0x40000004, interest=1`；
+  - `FXLOG=0`、`backupd=0`、传感器/GNSS 正常、零 panic；实际 PD/PPS/MiPPS 协商功率需断开电脑并接入 PD/PPS/小米原装快充头实测。
+- **Round 645 MiPPS 掉 0.8W 重起充修复（`images/boot-ios27-round645.img`，SHA-256 `b2fbb5f604763c149b095509e5185c467b75b2685d5c956b20e38a68cd35a2c3`，舞台目录 `work/power645/stage`）**：
+  - `ShengBattery.cpp`：新增 `ucsiExplicitlyDisconnected()` 校验，电荷泵切换瞬间出现短暂 `BmUsbOnline==0` 时若 UCSI 仍在线则不再误拆 `ShengChargeAuth`；`observeCable()` 同步上游接受 UCSI PD sink 或固件 `BmRealType` (6..8)。
+  - `ShengChargeAuth.c`：单电芯设备 `SlaveAuthentic (0xa5)` 不存在时零延迟直通 PD/MiPPS，不再白耗 10 次重试。
+- **Round 646 补齐 `ceb9628`/`7c13943` 快充 ICL 策略与 UCSI 就绪门禁 + 上游非 GPU 优化（当前最新干净镜像 `images/boot-ios27-round646.img`，SHA-256 `7d1823d314149705a85bc733147e55295e1b71ad8b63d38208acf0b24ccb9f89`，舞台目录 `work/upstream646/stage`，原文件备份在 `backup/upstream646/`）**：
+  - `UniXNU-fuxi/package/ShengBattmgr.c`（对齐 `UniXNU-sheng ceb9628`）：PD/PD_DRP/PD_PPS（6..8）端口禁止改动 ICL（`OP_USB_SET` 限流），非 PD 端口优先以 `BmRealType` 评估 SDP/CDP 限流。
+  - `UniXNU-fuxi/drivers/QcomDwc3/QcomDwc3.cpp`（对齐 `QcomDwc3 7c13943`）：`qcom_ucsi_connection()` 增加 `!gUcsi.ready` 门禁，防止 UCSI 初始化未完成前提前触发认证竞态。
+  - **合并上游非 GPU 优化（未触碰任何 GPU/NativeMetal/Adreno 代码）**：`ShengUfs` PR #22（`4d086a9`，PRDT 直接流式写入 UCD 移除递归）、`QcomGeniSpi` PR #1（`652df76`，DMA 可选中断等待回调）、`GopFramebuffer` PR #18（`da567c5`，`protectionBits()` 返回 `0` 防受保护表面分配异常）。
+- **Round 648–650 UCSI 超时恢复修复与电荷泵快充真机实测（当前最新干净镜像 `images/boot-ios27-round650.img`，SHA-256 `5c9571e71513b640eee3a1234e1875fa8c3fd8a859fb51ad59a8b7f6a6fdfcd9`，舞台目录 `work/power650/stage`，无探针、`FXLOG=0`、`backupd=0`，设备已安全返回 `fastboot`）**：
+  - `UniXNU-fuxi/drivers/QcomDwc3/QcomUcsi.h`：修复 `ucsi_tick()` 在 `u->ready` 之后命令（如 `SET_UOR`）超时时直接将状态机永久置为 `kUcsiFailed` 的问题，改为恢复至 `kUcsiReady`（并标记 `data_host_error = 1`），保持 UCSI 全程在线回复 ADSP `ACK_CI`。
+  - **真机实测（APFS 持久化遥测验证，已于 Round 650 移除临时探针）**：
+    - `ucsi=1/0x200b0000` 全程在线；小米 13 电荷泵（`cp=1/0`）稳定启动，实测 PPS 2:1 电荷泵持续输出 **`8.49V × 2.485A`（~21W+）**、电池净充电电流达到 **`-4,319 mA`**，彻底消除持续 0.8W 与反复断连重充。
+    - 遗留记录：首次接入认证 `pdv=1, fm=1`（67W MiPPS）时 `cpi=3 mA`，14 秒后 ADSP 自动平滑回退至 `pdv=0, fm=0` 标准 PPS 2:1 电荷泵持续 21W+ 快充。
+
+## Round 651–657 小米 67W MiPPS 4:1 快充与拔插重协商完全修复（当前最新干净镜像）
+
+**当前最新干净镜像：`images/boot-ios27-round657.img`（SHA-256 `db745502a6c778db6a3c2d7dec5ad08f81434e8a887d01c93f61680c5d06d086`，舞台目录 `work/mipps657/stage`，197,144,576 字节），无任何诊断探针、`FXLOG=0`、`backupd=0`、`unixnu.toml` 保持 2694 字节未改、TrustCache 保持 7 模块 `ver=2`，保留 Round 572–650 全部优化与修复。原文件备份在 `backup/mipps651/`。**
+
+- **根因定位（Round 651–656 APFS 遥测实证，已全部移除探针）**：
+  1. **MiPPS 4:1 电荷泵不拉流（`cpi=3 mA`）根因**：小米 13（`fuxi`）搭配 67W C-to-C 充电头时，发送 `ChargeReverse (0x14 / VDM8)` 会触发 2 秒超时并卡死 ADSP 电荷泵 4:1 切入窗口（`v=4.96V/8.15V, cpi=3 mA` 维持 12 秒后断电重置）；跳过 `0x14` 并按原厂顺序写入 `verify_process (0x0c) = 1 -> 0`、`ChargeVerified (0x12 = 1)`、`ChargeCompensation (0x13 = 1)`、`PdVerified (0x18 = 1)` 后，ADSP 立刻切入 4:1 67W MiPPS（`16.0V → 17.45V`, `fcc=12350 mA`, `pdv=1, fm=1`）。
+  2. **拔掉重插后 MiPPS 失效根因**：`SET_UOR` 超时后 `QcomUcsi` 之前未发 `UCSI_CANCEL` 清空 PPM 挂起状态，导致 UCSI 后续不再上报拔线事件（拔线后 `ucsi` 一直停留在 `1/0x200b0000`）；且 `ShengBattery.cpp` 之前仅靠 UCSI 断开信号重置 `ShengChargeAuth`，重插后不再重新认证 MiPPS。
+- **修复内容**：
+  - `UniXNU-fuxi/package/ShengChargeAuth.{h,c}`：增加 `ChargeVerifyStart`/`ChargeVerifyEnd`（`XM_PROP_VERIFY_PROCESS 0x0c = 1 -> 0`）；先重试探测 `AdapterSvid (0x17)` 必要时再触发 `SET_UOR`；`ChargeVerified (0x12 = 1)` 后跳过会卡死 `fuxi` 电荷泵的 `ChargeReverse (0x14)`，直接发 `ChargeCompensation (0x13 = 1)` 与 `PdVerified (0x18 = 1)`。
+  - `UniXNU-fuxi/drivers/QcomDwc3/QcomUcsi.h`：`ucsi_tick()` 在 `u->ready` 之后命令超时时改发 `ucsi_busy_cancel(u, out)`（`UCSI_CANCEL` + `ACK_CC`），清空 PPM 状态恢复热插拔通知。
+  - `UniXNU-fuxi/package/ShengBattery.cpp`：拔线检测综合 UCSI 断开、真实 VBUS 掉电（`< 0.5V`）与连续离线判定；同时在已认证过的 MiPPS 充电头出现 `BmUsbOnline==1 && BmPdVerified==0` 时自动重新触发 MiPPS 认证（10s 防抖）。
+- **真机实测验收（Round 657 干净镜像）**：
+  - 小米 67W C-to-C 充电头 **连续插拔测试 3 次全部通过**，首次接入与拔掉重插均稳定识别并拉起 4:1 MiPPS 快充。
+
+## Round 658–661 运行内存扩展（8.0 GiB → 10.51 GiB 实测验收，当前最新干净镜像）
+
+**当前最新干净镜像：`images/boot-ios27-round661.img`（SHA-256 `7f86539d7d75f48a27b482798928580956a44d54398dd3c2e82bf7c7aab89d41`，舞台目录 `work/ram658/stage`，197,144,576 字节），无任何诊断探针、`FXLOG=0`、`backupd=0`、`unixnu.toml` 保持 2694 字节未改、TrustCache 保持 7 模块 `ver=2`，保留 Round 572–657 全部优化与修复（含 67W MiPPS 快充）。原文件备份在 `backup/ram658/`。**
+
+- **物理内存布局（Xiaomi 13 `fuxi` 12 GB SM8550）**：
+  - 高位 DRAM 共 10.0 GiB（`0x880000000..0xB00000000`）：`0x880000000..0x8B9D00000`（925 MiB）+ `0x8C0000000..0xB00000000`（9.0 GiB），中间为 99 MiB XBL 空洞（`0x8B9D00000..0x8C0000000`）。
+  - 低位 DRAM 共 2.0 GiB（`0x80000000..0x100000000`）：扣除高通 TZ/PIL/ADSP/Modem/Display/UEFI/Payload 占用后余 624.7 MiB 空闲段（含 `DRAM low 0/1/2`、`DXE Heap` 及 `DarwinBoot` 自动释放的 `Display Reserved` 尾部）。
+- **修改内容**：
+  1. **UEFI 固件（`uefi-fuxi/Platforms/Xiaomi/fuxiPkg/Library/MemoryMapLib/MemoryMapLib.c`）**：开放高位 `DRAM bank 0`（`0x880000000`, `0x39D00000`）与 `DRAM bank 1`（`0x8C0000000`, `0x240000000`）及低位空闲段 `DRAM low 0/1/2`，使用最新 `UniXNU/drivers/DarwinBoot`（含 `DarwinDynamicHighWindowSize` + `darwinboot-memory-excluded` + `darwinboot-memory-outside`）重编 `SILICIUM_UEFI.fd` 并通过 `swap-uefi.py` 替换进镜像。
+  2. **XNU 内核补丁（`UniXNU-fuxi/patches/xnu/series`）**：
+     - 合入上游 3 个内存补丁：`window-memory-excluded-ranges.patch`、`memwired-booter-size-accounting.patch`、`window-outside-memory-adoption.patch`。
+     - 新增 `fuxi-4k-zone-va-budget.patch`：在 4K 页非 `ARM_LARGE_MEMORY` 布局下将 `ZONE_MAP_VA_SIZE` 从 24 GiB 调整为 16 GiB（释放 8 GiB 内核 VA，解决 10 GiB physmap 下 `kmem_range_init` 下溢 panic，不改变 8 GiB `ZONE_MAP_MAX` wired 上限）。
+  3. **ADT 与配置（`UniXNU-fuxi/board.toml` + `kernel.macho.adt`）**：`owned_memory_size = 0x280000000`（10 GiB）、`owned_memory_excluded_ranges = 32`、`owned_memory_outside_ranges = 16`、`owned_memory_outside_reserved = ["0x880000000:0x4000"]`（排除高位起始 16 KiB 对齐缝隙，防止 `arm_vm_outside_init()` 计算出 32 GiB > 4 GiB 跨度而丢弃低位空闲页）；ADT `/chosen` 写入 `dram-base=0x80000000`、`dram-size=0xA80000000`、`darwinboot-memory-size=0x280000000` 及 excluded/outside/outside-kept 表。
+- **真机实测验收（Round 661）**：
+  - `pmap: excluded memory 0x8b9d00000..0x8c0000000 (101376 KB)` 精确避开 99 MiB 空洞；
+  - `vm_page_bootstrap: 2515324 free pages, 80768 wired pages`（高位主窗口 **2,596,092 页 = 10,141 MiB = 9.903 GiB**）；
+  - `memory outside the span: 159925 pages adopted, 0 refused`（低位外部接管 **159,925 页 = 624.7 MiB = 0.610 GiB**，**0 页拒绝**）；
+  - **总计可用内存：2,756,017 页 = 10,765.7 MiB = 10.51 GiB（11.29 GB）**，较原 8.0 GiB 提升 **+2.51 GiB（+31.4%）**；
+  - 零 panic、零 SError 正常进 SpringBoard 桌面，显示/传感器/UFS 全部正常，设备已安全返回 `fastboot`。
+
+
+## Round 662–672 合并上游 `NativeMetal 24d1597` + CPU/GPU 帧率效率调优 + 桌面小组件修复（当前最新干净镜像）
+
+**当前最新干净镜像：`images/boot-ios27-round672.img`（SHA-256 `1be636cdb287158531aa64cdfcc39bf12ccb2cc9b4d7c53b543367bfc26911fd`，舞台目录 `work/nm662/stage`，197,144,576 字节），无任何诊断探针、`FXLOG=0`、`backupd=0`、`unixnu.toml` 保持 2694 字节未改、TrustCache 保持 7 模块 `ver=2`，保留 Round 572–661 全部优化与修复（含 67W MiPPS 快充）。原文件备份在 `backup/nm662/` 与 `backup/nm669/`。**
+
+- **合并上游 `UniXNU/NativeMetal @ 24d1597`（PR #69–#88 全部优化）与 `fuxi` 补丁精简（`UniXNU-fuxi/upstream-patches/NativeMetal.patch`，281 行）**：
+  1. 完整合入上游 `NativeMetal 24d1597`（含 `v425-v469` 轻量化 `NMV2RenderCommandEncoder`、无锁 `prepare_host_import`/`poll_status_tunnel_raw`、`FastMutex`、`NO_CPU_MAP`、`UBWC 4.0 0x1F`、FP16 subnormal/FTZ 修复、Tier-2 bindless、CoreImage HDR >255 字节函数名、WindowServer `RealtimeExecutor` 自动覆盖 `backboardd` 与 PR #87/#88 命令缓冲修复）。
+  2. **修复桌面小组件（天气/日历等）白块与中间透明镂空回归**：二分定位到上游 PR #76（`c546e5d`）在 iOS 上对 `supportsFamily:MTLGPUFamilyApple3` 无条件返回 `YES`，导致 SwiftUI/WidgetKit 渲染引擎 `/RenderBox.framework/` 误入 Apple Silicon 专属 Apple3 瓦片/可编程混合路径；补回 `RenderBox.framework` 调用方返回 `NO` 后，`shot672.png` 截屏验证天气与日历小组件 100% 恢复正常。
+  3. 补回 `fuxi` iOS 27 专属补丁：`air_to_nir.cpp` `metalfe-32023`（Metal 3.2+）constexpr sampler bit-63 常量指针解码（缓存版本标记 `-fx669`）、`emitter.cpp` `fuxi r383/r385` 合成器玻璃/模糊 pass SYSMEM 降级优化、iOS 扁平 `.bundle` `nm_check_publish_marker()` 路径查找与 4 处 iOS SDK 宏适配。
+  4. 注：`Adreno740` 驱动保持稳定基线 `fabdf17`（测试强升 `0bd6c5e` 导致 `kernel.macho` 增大 2.15 MB 并在早启阶段卡死，已回退）。
+- **零额外发热/功耗的 CPU/GPU 帧率效率调优（`UniXNU-fuxi/package/CpuFreqProbe.cpp`）**：
+  - 实机无后台着色器编译干扰下的 A/B 实测表明，将默认 `fuxi_cpu_tune` 从 `121`（`1|8|16|32|64`）调整为 **`73`（`1|8|64`）**：保留轻载 CPU 集群降频至 72% 与 500ms 短触控尾迹（bit 3，不增加 CPU 发热功耗）及 42ms 滑动触控底频（bit 6），同时取消对 GPU hold（恢复 250ms）和 LPDDR 带宽保持（恢复 960ms）的过早截断（清除 bit 4/5），彻底消除控制中心模糊期带宽饥饿掉帧。
+- **修复 `FuxiShaderCacheCheck.m` 每次开机误判重编 bug**：
+  - 原逻辑 `totalTmp == 0` 会把 `backboardd`/`cameracaptured` 正在写入的活跃 `.tmp` 误判为缓存损坏，导致每次开机强行重编 143 秒；已改为仅清理超过 60 秒的陈旧 `.tmp` 文件并按 `totalCorrupt == 0` 判定完整性。热重启实测稳定输出 `[fuxi-shaders] cache complete & verified: sys=3086 cam=2992 (0 corrupt) — skipping compile`。
+- **高内存稳定性修正（9.90 GiB 零卡死，同步至 `UniXNU-fuxi/board.toml`）**：
+  - 排查发现 Round 661 接管全部低位 `outside` 内存（10.51 GiB）后约 +45–50s 会触发低位段冲突致 Gunyah 看门狗咬死；在 `darwinboot-memory-outside-kept` 与 `board.toml`（`owned_memory_outside_reserved = ["0x80000000:0x80000000", "0x880000000:0x4000"]`）排除低位 `0x80000000..0x100000000` 保留高位 **9.90 GiB（2,596,092 页）** 后，Round 664–672 全部 100% 稳定无卡死。
+- **真机实测验收（无后台着色器编译干扰，背光关闭测试，设备已安全退回 `fastboot`）**：
+  - **桌面左右滑动（`desktop`）**：`round672` 实测 **`103.26 fps`**（峰值 **114.98 fps**，worst `82.5 ms`；较 `round636` `100.9 fps / 115.8 ms` 掉帧尖峰下降 29%）。
+  - **打开设置/返回桌面（`settings`）**：`round672` 实测 **`84.51 fps`**（返回桌面 **98.0–100.8 fps**，worst `214.9 ms` 较 `round636` `339.6 ms` 下降 37%）。
+  - **控制中心下拉/收回（`control_center`）**：`round667`（同 `fuxi_cpu_tune=73`）实测 **`83.53 fps`**（5/6 手势 worst 仅 **`24.8 ms`** = 3 vsync，较 `round636` `76.19 fps / 372.6 ms` 提升 +7.34 fps、最坏帧耗时下降 60%）。
+  - **设置内上下滑动（`settings_scroll`）**：`round667` 实测 **`108.89 fps`**（5/6 滑动 **110–113 fps**，worst 低至 **16.8 ms** = 2 vsync）。
+
+- **后续长期约定与 GitHub 同步状态**：
+  - **内存长期策略**：用户明确确认今后统一固定采用 **9.90 GiB** 高位可用内存（`owned_memory_outside_reserved = ["0x80000000:0x80000000", "0x880000000:0x4000"]`），不再接管低位 `outside` 段以确保 100% 稳定。
+  - **GitHub 已推送提交**（均不含构建产物与苹果二进制）：
+    - `https://github.com/Kerfand/UniXNU-fuxi`（`main`）：`8c20dae`（含中英文 `README.md` / `README_EN.md` 更新、`CpuFreqProbe.cpp`、`FuxiShaderCacheCheck.m`、`board.toml`、`NativeMetal.patch`、`HANDOFF-fuxi-ios27.md`）。
+    - `https://github.com/Kerfand/NativeMetal`（`fuxi-ios27`）：`4e5c5cc`（基于上游 `24d1597` + 4 文件 `fuxi-ios27` 精简补丁）。
+    - `https://github.com/Kerfand/uefi-fuxi`（`main`）：`524c01c`（含 `MemoryMapLib.c` 高低位内存映射扩展）。
+
+## Round 675 修复控制中心控制扩展图标空白/缺失
+
+**干净镜像：`images/boot-ios27-round675.img`（SHA-256 `33834f773107095840e9a841a3cf50bba202484c4d9ade3c3f15d794bb14b83a`，舞台目录 `work/nm662/stage`，197,144,576 字节），无任何诊断探针、`FXLOG=0`、`backupd=0`、`unixnu.toml` 保持 2694 字节未改、TrustCache 保持 7 模块 `ver=2`，保留 Round 572–672 全部优化与修复（9.90 GiB 高位内存、NativeMetal `24d1597` + RenderBox 小组件修复、`fuxi_cpu_tune=73`、67W MiPPS 快充）。原文件备份在 `backup/cc675/`。**
+
+- **根因定位（`.ips` 崩溃栈 + `WidgetKit` 反汇编 + `FXLOG` 实证）**：
+  - iOS 27 控制中心所有 WidgetKit 控制扩展（计时器 `WorldClockWidget`、计算器 `CalculatorWidget`、相机 `LauncherControlExtension`、扫码 `BarcodeScannerWidgetExtension` 等）在启动时调用 `-[INAppIntent initWithAppBundleIdentifier:linkAction:linkActionMetadata:]` 连接 `com.apple.siri.VoiceShortcuts.xpc` 序列化 `AppIntent`。
+  - 该 XPC 服务由 `com.apple.siriactionsd`（按需启动 `RunAtLoad=false`、空闲自动退出 `EnablePressuredExit=true`）提供，此前在 `UniXNU-fuxi/package/BootWatchdogPolicy.c` 的 `lite_jobs` 中被禁用，导致 bootstrap 查找返回 `xpc_error=[3: No such process]`、`WidgetKit/ControlAction.swift:58` 触发 `Fatal error: Can't create CHSIntentReference from ...: nilError`（`SIGTRAP` 崩溃循环），控制中心按钮全部变成空白玻璃圆框。
+- **修复内容**：
+  - `UniXNU-fuxi/package/BootWatchdogPolicy.c`：从 `lite_jobs` 移除 `com.apple.siriactionsd`。
+- **真机实测验收（息屏无背光测试，设备已安全退回 `fastboot`）**：
+  - 所有 WidgetKit 控制扩展 `SIGTRAP` 崩溃与 `Too many corpses` 报错完全清零；
+  - 截屏 `work/nm662/shot675-cc.png` 确认控制中心**计时器、计算器、相机、扫码器**等全部控制图标恢复清晰正常显示（点左上角 `+` 亦可正常添加录屏、手电筒等全部控制项）。
+
+## Round 676–680 UFS 4.0 存储零拷贝与并发流水线优化（当前最新干净镜像）
+
+**当前最新干净镜像：`images/boot-ios27-round680.img`（SHA-256 `0aaad8cc8dbdf48d785eb2c5670f65d265c9092f11f24bcf63642e82dd0f38be`，舞台目录 `work/nm662/stage`，197,144,576 字节），无任何诊断探针、`FXLOG=0`、`backupd=0`、`unixnu.toml` 保持 2694 字节未改、TrustCache 保持 7 模块 `ver=2`，保留 Round 572–675 全部优化与修复（9.90 GiB 高位内存、NativeMetal `24d1597` + RenderBox 小组件修复、`fuxi_cpu_tune=73`、67W MiPPS 快充、控制中心控制扩展修复）。原文件备份在 `backup/ufs677/`。**
+
+- **硬件链路与瓶颈实测（Xiaomi 13 `fuxi` SM8550 256 GB UFS 4.0）**：
+  - 硬件链路已处于 **UFS 4.0 HS-G5 2-Lane**（`txG=5 rxG=5 ser=1 txL=2 rxL=2 maxG=5 pwr=0x11`），WriteBooster 已启用且 100% 可用（`state=2 type=1 units=6144 avail=10 pres=1 wb_ram=1`），SMMU Stage-1 硬件缓存一致（`coh=1/1`），32 个 UTRL 命令槽全开。
+  - 原始驱动瓶颈：`NativeRamBlock` 每次读写都经由 `128 KiB` 非连续 `stagePool` 缓冲做 `memcpy` 且写入无流水线（`write` 仅单槽串行），`kUcdStride=2048` 限制单槽最多 64 PRD，`kUfsAdaptiveSpinBusySlots=6` 在 QD=8 下过早放弃自旋，且 `hostWaitCompletion` 睡眠前未复检硬件 `UTRLDBR` 存在漏中断 1 ms 超时竞态。
+- **优化内容**：
+  1. **`ShengUfs` 真零拷贝物理段 DMA（`UniXNU/out/feeds/ShengUfs-4640c19d/NativeUfs.cpp` + `RootTransportLayout.h`）**：
+     - `kUcdStride` `2048 -> 4096`（单槽 PRDT 上限提升至 **192 PRD**）；
+     - 新增 `native_ufs_store_read_desc` / `native_ufs_store_write_desc`（`storeDescIO` + `hostBuildPrdsFromDesc` + `hostDescIssue`），直接从 `IOMemoryDescriptor` 提取物理段构建 PRDT 下发最多 8 槽并行 DMA（单块 4K 走零重复遍历快速路径，大块细粒度分片流水线，非对齐自动回退 staged 路径）。
+  2. **`ShengUfs` 并发写流水线与完成等待优化（`RootCommands.h` + `CompletionWait.h` + `NativeUfs.cpp`）**：
+     - 新增 `native_ufs_store_writev` / `hostWriteRuns`（`kWritePipe = 8`, `kReadPipe = 8`）；
+     - `kUfsAdaptiveSpinBusySlots` `6 -> 16`；
+     - `hostWaitCompletion` 在 `assert_wait_timeout` 后增加硬件 `UTRLDBR (0x58)` 复检，大幅减少漏中断 1 ms 超时（`timeouts` 由 `782` 降至 `354`）。
+  3. **`RamBlock` 零拷贝直通与 512 KiB 物理连续回退池（`UniXNU/drivers/RamBlock/DirectDisk.h` + `NativeRamBlock.cpp`）**：
+     - `directReadWrite` 对页对齐读写直接路由至 `native_ufs_store_read_desc` / `native_ufs_store_write_desc`（跳过 `stagePool` 锁与 100% `memcpy`）；
+     - 回退路径升级为 512 KiB 物理连续 `IOBufferMemoryDescriptor` 缓冲池（`kStagePages = 128`, `kReadExtra = 7`, `kWriteExtra = 7`）并支持 `writev` 8 路并发。
+- **真机实测验收（`/private/var/tmp` APFS `F_NOCACHE=1` 256 MiB 实测，关背光测试，已移除全部临时探针/基准并安全退回 `fastboot`）**：
+  - **顺序读 (8T 1M)**：**`3500.6 MB/s`**（达小米 13 256 GB UFS 4.0 满速水平）；
+  - **顺序写 (8T 1M)**：`205.5 MB/s` → **`2488.9 MB/s`**（提升 **12.1×**，`fsync 0.1 ms`，达 256 GB UFS 4.0 老化 5% 容差范围）；
+  - **单线程顺序写 (1T 4M)**：`50.0 MB/s` → **`1341.6 MB/s`**（提升 **26.8×**）；
+  - **随机 4K 写 (8T)**：`5.2 MB/s (1,332 IOPS)` → **`209.1 MB/s (53,536 IOPS)`**（提升 **40.2×**）；
+  - **底层 `NativeRamBlock` + `ShengUfs` 统计**：`ramblk` 累计读 `1,201 MiB / 5,936 ms`（70,603 次，平均 84 µs/次，含大量 4K 随机读）、累计写 `1,566 MiB / 1,673 ms`（59,568 次，单线程等效 936 MB/s），`gate` 锁等待仅 42 ms（0.3 µs/次），`poison=0/0/0`、`busy=0`。
+  - 干净正式镜像 `images/boot-ios27-round680.img` 实机启动验收通过，零 panic、零临时探针输出，设备已安全退回 `fastboot`。

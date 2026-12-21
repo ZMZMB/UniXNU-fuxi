@@ -7,29 +7,9 @@
 | 相关仓库 | 内容 |
 | --- | --- |
 | [Kerfand/UniXNU](https://github.com/Kerfand/UniXNU) | 构建工具和共享组件，本地改动见 [upstream-patches/](upstream-patches/) |
-| [Mrioosts/uefi-fuxi](https://github.com/Mrioosts/uefi-fuxi) | UEFI 固件 |
+| [Kerfand/uefi-fuxi](https://github.com/Kerfand/uefi-fuxi) | UEFI 固件（含 10 GiB 高位 + 低位内存映射扩展） |
 | [Kerfand/NativeMetal（`fuxi-ios27` 分支）](https://github.com/Kerfand/NativeMetal/tree/fuxi-ios27) | GPU 驱动的 iOS 27 移植 |
 | [UniXNU-sm8550-common](https://github.com/UniXNU/UniXNU-sm8550-common) | SM8550 共享支持，版本固定在 [feeds.toml](feeds.toml) |
-
-## 近期更新 · 第 556–559 轮
-
-第 556 轮已在小米 13 上进入锁屏。第 559 轮沿用同一份内核和 GPU 驱动，切换为 Apple USB。第 557–558 轮试用的新版 NativeMetal 已撤回，当前 [NativeMetal 补丁](upstream-patches/NativeMetal.patch) 基于 FoXLinne 的 `3ecd503b`。
-
-| 模块 | 变化 |
-| --- | --- |
-| 显示与功耗 | 调整亮屏时的亮度恢复逻辑，加入 PSCI 空闲支持、CPU 高温限频和 GPU 触摸升频时长限制。帧率探针统计屏幕实际提交显示的帧数，尚未验证各项桌面操作平均达到 105 FPS。 |
-| 无线 | 更新 Wi-Fi 与蓝牙共存策略，调整 2.4 GHz 网络下的低功耗蓝牙扫描节奏。发现设备数量和配对仍需实测。 |
-| 启动与存储 | 适配 DarwinBoot 缓存清理逻辑，通过 [ShengUfs 补丁](patches/components/ShengUfs-fuxi-root.patch) 保留启动时选择根分区的能力。 |
-
-串口调试默认使用 [board.toml](board.toml) 中的 `qcom-usb-debug=1`。要使用 Apple USB，请将该参数替换为 `usb=1`，再重新打包载荷和启动镜像。Apple USB 模式下无法通过串口截图、模拟触摸或远程重启。
-
-| 组件 | 提交 | 组件 | 提交 |
-| --- | --- | --- | --- |
-| ArmCpu | `1e2da726` | Ath12kWifi | `b5c542ab` |
-| QcaBluetooth | `f61266ce` | XnuPrelink | `6f4a567b` |
-| DarwinBoot | `f4fda813` | RamBlock | `847e7207` |
-| ShengUfs | `31f953f4` | ShengHidInput | `d2830921` |
-| UniXNU-sm8550-common | `507be685` | GopFramebuffer | `46de7847` |
 
 ## 状态
 
@@ -38,28 +18,30 @@
 | 触摸 | ✅ | 工作正常、点击、拖动、多指触摸 |
 | 按键 | ✅ | 工作正常、电源按键、音量上按键、音量下按键 |
 | 声音 | ✅ | 工作正常、播放声音、调节音量 |
-| 存储 | ✅ | 工作正常、重启保留用户数据 |
+| 存储 | ✅ | 工作正常、重启保留用户数据、128G；UFS 4.0（HS-G5 2-Lane）零拷贝 DMA + 8 路并发流水线，实测顺序读 `3500.6 MB/s`、顺序写 `2488.9 MB/s`、随机 4K 写 `209.1 MB/s (53.5K IOPS)` |
 | 电池 | ✅ | 工作正常、电量显示、充电状态 |
-| 充电 | ✅ | 工作正常、快充:PD/PPS/MiPPS |
+| 充电 | ✅ | 工作正常、快充:PD/PPS、MiPPS |
 | 亮度 | ✅ | 工作正常、亮度控制 |
 | 震动 | ✅ | 工作正常、官方手感 |
-| 视频硬解 | ✅ | 工作正常、播放视频 |
+| 蓝牙 | ✅ | 工作正常、扫描、配对小米耳机并正常播放音乐 |
+| 内存 | ✅ | 工作正常、12 GB 物理内存稳定可用 9.90 GiB（高位 DRAM；UEFI 已开放 10 GiB 高位 + 低位空闲段） |
 | 麦克风 | ✅ | 工作正常、备忘录录音 |
+| 手电筒 | ✅ | 工作正常、锁屏界面正常点亮 |
+| 传感器 | ✅ | 工作正常、自动旋转、指南针可用、自动亮度 |
+| 视频硬解 | ✅ | 工作正常、播放视频 |
 | Apple id和App store及APNs消息推送 | ✅ | 工作正常、Apple id登录、App store安装应用、应用脱壳、消息推送 |
 | Wi-Fi | ✅ | 正常上网、连接5G Wifi、下载972.80Mbps、上传60.25Mbps |
 | USB | ✅ | 工作正常、串口:日志、重启、截图、触摸 AppleUSB:连接爱思助手 |
-| GPU | ✅ | 工作正常、最高频率、支持调频、最高120hz |
-| 传感器 | ⚠️ | 自动旋转、指南针可用；光线传感器有数据，自动亮度开关未确认 |
+| CPU | ✅ | 工作正常、SM8550 3 簇动态调频 + AMP Edge 调度 + 轻载降频提效（`fuxi_cpu_tune=73`） |
+| GPU | ✅ | 工作正常、已合入上游 NativeMetal `24d1597`（含小组件 RenderBox 修复与玻璃 SYSMEM 优化）、最高 120 Hz、开机自动校验着色器缓存 |
+| GPS | ✅ | 工作正常、定位正常、卫星待测试 | 
 | 天气 App | ⚠️ | 换用 NativeMetal 后会卡死或闪退 |
-| 蓝牙 | ⚠️ | 扫描正常、但扫描慢、扫描到的设备数量少、配对等功能未测试 |
 | 相机 | ⚠️ | 四颗摄像头均已在真机上保存 HEIC 照片，详见[相机进展](#相机进展) |
-| 手电筒 | ⚠️ | 硬件侧完成 |
 | 基带 / SIM | ❌ | 当前分支已移除实验性基带支持，具体见 https://github.com/yigezhong011-ops/ios-fuxi  |
-| GPS | ❌ |  |
 
 ✅ 可工作 · ⚠️ 不完全工作 · ❌ 不工作
 
-其他已知问题：未实现 Wi-Fi 随机 MAC，设置里会显示“隐私警告”；文件 App 会闪退。
+其他已知问题：卡顿掉帧，相机前摄画面相反、后摄焦段不全、无法自动/手动对焦、录制视频帧率低。
 
 ### 相机进展
 
@@ -109,7 +91,7 @@ export CMAKE_POLICY_VERSION_MINIMUM=3.5
 mkdir -p ~/unixnu && cd ~/unixnu
 git clone https://github.com/Kerfand/UniXNU.git
 git clone https://github.com/Kerfand/UniXNU-fuxi.git
-git clone --recurse-submodules https://github.com/Mrioosts/uefi-fuxi.git
+git clone --recurse-submodules https://github.com/Kerfand/uefi-fuxi.git
 UniXNU-fuxi/scripts/apply-upstream-patches.sh
 ln -sfn ../../../UniXNU-fuxi/os-profiles/$OS UniXNU/profiles/os/$OS
 ```

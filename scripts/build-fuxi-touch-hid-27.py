@@ -450,8 +450,8 @@ def main():
     # adsp=2 starts the DSP, GLINK and the PMIC GLINK battery manager; ShengBattery is an IOPMPowerSource registered late.
     adsp_inc = ['-I', pkg, '-Wno-error', '-w']
     adsp_objects = []
-    for stem in ('AdspProbe', 'BatteryProbe', 'AudioProbe', 'FuxiHaptics', 'FuxiCamSensorProbe', 'FuxiSensorsRpc'):
-        compile_from_record(cxx_rec, pkg / (stem + '.cpp'), OUT / (stem + '.o'), extra=adsp_inc + (['-Oz'] if stem in ('FuxiCamSensorProbe', 'FuxiSensorsRpc', 'AdspProbe') else []), is_cpp=True)
+    for stem in ('AdspProbe', 'BatteryProbe', 'FuxiSleep', 'AudioProbe', 'FuxiHaptics', 'FuxiCamSensorProbe', 'FuxiSensorsRpc'):
+        compile_from_record(cxx_rec, pkg / (stem + '.cpp'), OUT / (stem + '.o'), extra=adsp_inc + (['-Oz'] if stem in ('FuxiCamSensorProbe', 'FuxiSensorsRpc', 'AdspProbe', 'FuxiSleep') else []), is_cpp=True)
         adsp_objects.append(OUT / (stem + '.o'))
     compile_from_record(cxx_rec, pkg / 'ShengBattery.cpp', OUT / 'ShengBattery.o', extra=adsp_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
@@ -472,6 +472,15 @@ def main():
     bsd_rec = json.loads((OBJ / 'bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
     compile_from_record(bsd_rec, pkg / 'AdspFirmware.c', OUT / 'AdspFirmware.o', extra=adsp_inc, is_cpp=False)
     adsp_objects.append(OUT / 'AdspFirmware.o')
+    # GNSS transport shares the ADSP IPCC handler. Keep modem MDT symbols separate.
+    for stem in ('FuxiModemProbe.cpp', 'FuxiModemRmtfs.cpp', 'FuxiModemTftp.cpp',
+                 'FuxiModemFirmware.c', 'FuxiRpmhCorner.c', 'ModemGlink.c',
+                 'modem_qrtr.c', 'fuxi_modem.c', 'QcomMdt.c'):
+        cpp = stem.endswith('.cpp')
+        obj = OUT / ('gnss_' + Path(stem).stem + '.o')
+        compile_from_record(cxx_rec if cpp else bsd_rec, pkg / 'gnss' / stem, obj,
+                            extra=adsp_inc + ['-fsanitize-trap=signed-integer-overflow'], is_cpp=cpp)
+        adsp_objects.append(obj)
     # fuxi r351: the SSC sensors manager (scyx2611/fuxi-ios fuxi_sensors.c) goes through the VFS and the BSD headers as well
     compile_from_record(bsd_rec, pkg / 'fuxi_sensors.c', OUT / 'fuxi_sensors.o', extra=adsp_inc + ['-Oz'], is_cpp=False)
     adsp_objects.append(OUT / 'fuxi_sensors.o')

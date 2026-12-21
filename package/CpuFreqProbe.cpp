@@ -71,7 +71,22 @@ volatile uint32_t native_cpufreq_ramp[9];
 struct native_cpufreq_rec {uint64_t abs; uint16_t vote_mhz[3], state_mhz[3], busy_pm[3]; uint16_t flags; uint32_t reserved;};
 struct native_cpufreq_rec *native_cpufreq_ring;
 volatile uint32_t native_cpufreq_count;
-volatile uint32_t fuxi_cpu_tune = 1;
+volatile uint32_t fuxi_cpu_tune = 1u | 8u | 64u; /* 73: no-park + light-floor/short-tail (72%/500ms) + 42ms touch-swipe floor (keep full 250ms GPU hold & 960ms DDR BW) */
+volatile uint32_t fuxi_idle626 = 0, fuxi_cpu_polls626 = 0;
+extern "C" volatile uint32_t native_legacy_panel_off;
+static bool gFuxiDispPow = true;
+static uint32_t gCpuWakeEv = 0;
+static volatile uint32_t gCpuTouchPending = 0;
+static inline void cpuSleepMs(uint32_t ms) {
+    uint64_t dl = 0;
+    clock_interval_to_deadline(ms, NSEC_PER_MSEC, &dl);
+    assert_wait_deadline((event_t)&gCpuWakeEv, THREAD_UNINT, dl);
+    thread_block(THREAD_CONTINUE_NULL);
+}
+extern "C" void fuxi_cpufreq_touch_wake(void) {
+    __atomic_store_n(&gCpuTouchPending, 1u, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gCpuWakeEv);
+}
 // GPU submissions as observed by the existing governor. Single producer,
 // 256 entries cover over two seconds even at the 8 ms polling interval.
 volatile uint32_t fuxi_submit_us567[256], fuxi_submit_n567;
@@ -178,6 +193,25 @@ void voteL3() {
     wr32(gL3.va, kRegL3Vote, (uint32_t)level);
     gL3.voted = level;
     gL3.votedKHz = khz;
+}
+
+void voteL3Level(bool low) {
+    if (!gL3.va || !(rd32(gL3.va, kRegEnable) & 1)) return;
+    if (low) {
+        if (gL3.voted != 0) {
+            wr32(gL3.va, kRegL3Vote, 0u);
+            gL3.voted = 0;
+            gL3.votedKHz = (rd32(gL3.va, kRegFreqLut) & 0xffu) * kXoKHz;
+        }
+        return;
+    }
+    uint32_t khz = 0;
+    int level = pickLevel(gL3.va, false, &khz, nullptr);
+    if (level >= 0 && gL3.voted != level) {
+        wr32(gL3.va, kRegL3Vote, (uint32_t)level);
+        gL3.voted = level;
+        gL3.votedKHz = khz;
+    }
 }
 
 void refreshRow() {
@@ -734,6 +768,8 @@ void governorThread(void *, wait_result_t) {
     uint32_t memTier = 0;
     uint64_t memDownNs = 0;
     bool fastPoll = false;
+    uint64_t interactionEnd626 = 0, interactionSpan626 = 0;
+    nanoseconds_to_absolutetime(900000000ull, &interactionSpan626);
     ShengThermalBoostSnapshot lastValidTsnap = {};
     bool haveLastValidTsnap = false;
     uint64_t d1ClipHoldNs = 0, d1ActiveHoldNs = 0;
@@ -742,18 +778,27 @@ void governorThread(void *, wait_result_t) {
     // fuxi r402 PROBE: what the CPU clocks do while frames are drawn; one line per 2 s of drawing.
     bool warmCluster = false;
     const uint64_t governorStart = mach_absolute_time();
-    struct {uint32_t win, boost, shed, clip, lmh, cap[3], dcap, peak[3], primeVote; uint64_t core[8], ns, vote[3], state[3], busy[3];} cf = {};
     for (;;) {
-        IOSleep(fastPoll ? 8 : 16);
+        const bool screenOff = !__atomic_load_n(&gFuxiDispPow, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
+        const bool parked = screenOff && !fastPoll && !memTier;
+        cpuSleepMs(fastPoll ? 8 : parked ? 100 : 16);
+        __atomic_fetch_add(&fuxi_cpu_polls626,1u,__ATOMIC_RELAXED);
         const uint64_t t = mach_absolute_time(), dt = t - lastT;
         lastT = t;
         if (!dt) continue;
+        const bool nowScreenOff = !__atomic_load_n(&gFuxiDispPow, __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE);
         const uint32_t nowHid = hidActivity();
-        if (boostAbs && nowHid != hidCount) {
+        const bool touchPend = __atomic_exchange_n(&gCpuTouchPending, 0u, __ATOMIC_ACQ_REL) != 0u;
+        if (!nowScreenOff && boostAbs && (nowHid != hidCount || touchPend)) {
             hidCount = nowHid;
+            interactionEnd626 = t + interactionSpan626;
             if (t >= boostEnd) native_cpufreq_boosts = native_cpufreq_boosts + 1;
             // Bit 3 shortens the touch tail without changing heavy-load decisions.
             boostEnd = t + ((gTune & 8) ? boostAbs / 2 : boostAbs);
+        } else if (nowScreenOff && nowHid != hidCount) {
+            hidCount = nowHid;
         }
         if (frameAbs && (&native_adreno_submit_count || &native_adreno_method_stats)) {
             const uint32_t now = gpuSubmitCount();
@@ -764,7 +809,12 @@ void governorThread(void *, wait_result_t) {
                 __atomic_store_n(&fuxi_submit_us567[cursor&255],uint32_t(nowNs/1000),__ATOMIC_RELAXED);
                 __atomic_store_n(&fuxi_submit_n567,cursor+1,__ATOMIC_RELEASE);
                 submits = now;
-                if (haveSubmit && nowNs >= lastSubmitNs && (nowNs - lastSubmitNs) <= 32000000ull) {
+                // A/B only. Four 120 Hz intervals plus one fast governor sample.
+                // Never extend the frame floor for background 30 fps video.
+                const bool tail626 = (gTune & 64u) && t < interactionEnd626 &&
+                    __atomic_load_n(&gFuxiDispPow,__ATOMIC_ACQUIRE);
+                const uint64_t gap626 = tail626 ? 42000000ull : 32000000ull;
+                if (haveSubmit && nowNs >= lastSubmitNs && (nowNs - lastSubmitNs) <= gap626) {
                     if (t >= frameEnd) native_cpufreq_frame[0] = native_cpufreq_frame[0] + 1;
                     frameEnd = t + frameAbs;
                 }
@@ -848,11 +898,13 @@ void governorThread(void *, wait_result_t) {
             __atomic_load_n(&armcpu_cpu_init_completed, __ATOMIC_ACQUIRE) != 0);
         const bool schedReady = ready[0] && ready[1] && ready[2] && kCpus == 8 &&
             &sched_perfcontrol_update_recommended_cores && armInitDone;
-        const uint32_t wantRecMask = sheng_gold_shed_update(
-            &goldShedSt, gThermalLegacy || (gTune & 1) ? 0u : gGoldShedMode, schedReady ? 1 : 0,
-            framing ? 1 : 0, (uint32_t)busy[2],
-            d2Clipped ? 1 : 0, d2Stage2Clip ? 1 : 0, d1HotCores,
-            capSnap ? capSnap->pressure_level : 0u, ns);
+        const uint32_t wantRecMask = nowScreenOff
+            ? (schedReady ? 0x07u : SHENG_CPU_MASK_ALL)
+            : sheng_gold_shed_update(
+                &goldShedSt, gThermalLegacy || (gTune & 1) ? 0u : gGoldShedMode, schedReady ? 1 : 0,
+                framing ? 1 : 0, (uint32_t)busy[2],
+                d2Clipped ? 1 : 0, d2Stage2Clip ? 1 : 0, d1HotCores,
+                capSnap ? capSnap->pressure_level : 0u, ns);
         // Direct TSENS emergency ceiling. The pressure/LMH snapshot cap above can stay
         // non-restrictive while thermal threads catch up during a cold boot storm;
         // native_thermal_now[] is updated independently and feeds the freq log temps.
@@ -924,7 +976,7 @@ void governorThread(void *, wait_result_t) {
                     floorPct = 72;
                 while (want + 1 < l.count && (uint64_t)l.khz[want] * 100 < (uint64_t)l.khz[nonTurboMax] * floorPct) ++want;
             }
-            if (d == 0 && framing && (gTune & 4))
+            if (d == 0 && !nowScreenOff && (boost || framing))
                 while (want + 1 < l.count && l.khz[want] < 1344000u) ++want;
             if (d > 0) {
                 quietNs[d] = busy[d] < 100 ? quietNs[d] + ns : 0;
@@ -966,7 +1018,6 @@ void governorThread(void *, wait_result_t) {
                         d, l.khz[nonTurboMax], gEFloorKHz, capSnap->cpu_mc[d], pHotMc,
                         capSnap->pressure_level, pLmhActive ? 1 : 0, gEShedEnabled ? 1 : 0, gMemThermalActive);
                     if (capKHz < l.khz[nonTurboMax]) {
-                        if (framing) ++cf.cap[d];
                         if (want > nonTurboMax) want = nonTurboMax;
                         while (want > 0 && l.khz[want] > capKHz) --want;
                         if (d == 0 && gEFloorKHz && l.khz[nonTurboMax] >= 1500000) {
@@ -994,7 +1045,6 @@ void governorThread(void *, wait_result_t) {
                     l.khz[nonTurboMax], gD1LmhCapKHz, 1, framing ? 1 : 0,
                     d1EffD2Busy, d2Clipped ? 1 : 0, d1HotCores, pHotMc, goldShedSt.active);
                 if (d1Cap < l.khz[nonTurboMax]) {
-                    if (framing) ++cf.dcap;
                     const uint32_t d1Floor = (goldShedSt.active >= 1u && d2Clipped) ? 2054400u : 2188800u;
                     const uint32_t prevWant = want;
                     if (want > nonTurboMax) want = nonTurboMax;
@@ -1029,6 +1079,17 @@ void governorThread(void *, wait_result_t) {
                 }
                 if (hwUrgent) thermalUrgent = true; // immediate down-vote, skip 64 ms hold
             }
+            // Screen-off deep power saving: drop Gold/Prime to lowest OPP and cap Silver <= 844 MHz.
+            if (nowScreenOff) {
+                if (d > 0) {
+                    want = 0;
+                    thermalUrgent = true;
+                } else {
+                    if (want > nonTurboMax) want = nonTurboMax;
+                    while (want > 0 && l.khz[want] > 844800u && (!gEFloorKHz || l.khz[want - 1] >= gEFloorKHz)) --want;
+                    if (want < cur[d]) thermalUrgent = true;
+                }
+            }
             if (want > cur[d]) {
                 cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
             } else if (want < cur[d]) {
@@ -1046,15 +1107,8 @@ void governorThread(void *, wait_result_t) {
             rec.vote_mhz[d] = (uint16_t)(levelKHz(l, cur[d]) / 1000);
             rec.state_mhz[d] = (uint16_t)(gSnapshot.domain[d].stateKHz / 1000);
             rec.busy_pm[d] = (uint16_t)busy[d];
-            if (framing && d == 2 && rec.vote_mhz[d] > cf.primeVote) cf.primeVote = rec.vote_mhz[d];
-            if (framing && rec.state_mhz[d] > cf.peak[d]) cf.peak[d] = rec.state_mhz[d];
-            if (framing) {cf.vote[d] += rec.vote_mhz[d]; cf.state[d] += rec.state_mhz[d]; cf.busy[d] += busy[d];}
         }
-        if (framing) {
-            for (unsigned c = 0; c < kCpus; ++c) cf.core[c] += cpuBusy[c];
-            ++cf.win; cf.ns += ns; cf.boost += boost; cf.shed += curRecMask != SHENG_CPU_MASK_ALL; cf.clip += d2Clipped; cf.lmh += pLmhActive;
-        }
-        if (gL3.va && gMode >= 3 && gL3.voted < 0 && (rd32(gL3.va, kRegEnable) & 1)) voteL3();
+        if (gL3.va && gMode >= 3 && (rd32(gL3.va, kRegEnable) & 1)) voteL3Level(nowScreenOff);
         snapshotL3();
         snapshotMemBcm();
         IOLockUnlock(gLock);
@@ -1063,35 +1117,25 @@ void governorThread(void *, wait_result_t) {
             curRecMask = wantRecMask;
             __atomic_store_n(&gAppliedRecMask, curRecMask, __ATOMIC_RELEASE);
         }
-        if (cf.ns >= 2000000000ull && cf.win) {
-            const uint32_t n = cf.win;
-            printf("[fuxi-cf] tune %u win %u boost %u | vote %u %u %u | state %u %u %u | busy %u %u %u | cap %u %u %u d1cap %u clip %u lmh %u shed %u | hot %d\n",
-                   (unsigned)gTune, n, cf.boost, (unsigned)(cf.vote[0] / n), (unsigned)(cf.vote[1] / n), (unsigned)(cf.vote[2] / n),
-                   (unsigned)(cf.state[0] / n), (unsigned)(cf.state[1] / n), (unsigned)(cf.state[2] / n),
-                   (unsigned)(cf.busy[0] / n), (unsigned)(cf.busy[1] / n), (unsigned)(cf.busy[2] / n),
-                   cf.cap[0], cf.cap[1], cf.cap[2], cf.dcap, cf.clip, cf.lmh, cf.shed, (int)pHotMc);
-            printf("[cores530] busy_pm %u %u %u %u %u %u %u %u mask %x peak_mhz %u %u %u turbo %u vote_max %u lut %u\n",
-                   (unsigned)(cf.core[0] / n), (unsigned)(cf.core[1] / n), (unsigned)(cf.core[2] / n), (unsigned)(cf.core[3] / n), (unsigned)(cf.core[4] / n), (unsigned)(cf.core[5] / n), (unsigned)(cf.core[6] / n), (unsigned)(cf.core[7] / n),
-                   (unsigned)curRecMask, cf.peak[0], cf.peak[1], cf.peak[2], (unsigned)gBoostEnabled, cf.primeVote, (unsigned)gLevels[2].boostKHz);
-            cf = {};
-        }
-        fastPoll = framing || boost || busy[1] >= 350 || busy[2] >= 350;
+        fastPoll = !nowScreenOff && (framing || boost || busy[1] >= 350 || busy[2] >= 350);
         if (gMemBcm.ready) {
             reclaimMemBcmInFlight();
             memTier = gMemBcm.tier;
             uint32_t sumBusy = 0;
             for (unsigned c = 0; c < kCpus; ++c) sumBusy += cpuBusy[c];
             uint32_t wantTier = 0;
-            if (framing || boost || busy[2] >= 500 || busy[1] >= 500 || sumBusy >= 3000) wantTier = 2;
-            else if (busy[2] >= 200 || busy[1] >= 200 || busy[0] >= 500 || sumBusy >= 1500) wantTier = 1;
+            if (!nowScreenOff) {
+                if (framing || boost || busy[2] >= 500 || busy[1] >= 500 || sumBusy >= 3000) wantTier = 2;
+                else if (busy[2] >= 200 || busy[1] >= 200 || busy[0] >= 500 || sumBusy >= 1500) wantTier = 1;
+            }
             if (wantTier > memTier) {
                 memDownNs = 0;
                 if (applyMemBcmTier(wantTier)) memTier = wantTier;
             } else if (wantTier < memTier) {
                 memDownNs += ns;
-                // Reduce the bandwidth tail only after interaction and rendering stop.
-                const uint64_t idleHoldNs = (gTune & 32u) && !boost && !framing && !wantTier ?
-                    240000000ull : 960000000ull;
+                // Release DDR bandwidth immediately on screen-off; keep 960 ms awake hold (Round 567 t00).
+                const uint64_t idleHoldNs = nowScreenOff ? 0ull :
+                    ((gTune & 32u) && !boost && !framing && !wantTier ? 240000000ull : 960000000ull);
                 if (memDownNs >= idleHoldNs) {
                     if (applyMemBcmTier(wantTier)) { memTier = wantTier; memDownNs = 0; }
                 }
@@ -1279,5 +1323,6 @@ extern "C" void sheng_cpufreq_probe(void) {
 }
 
 extern "C" void fuxi_cpufreq_display_power(bool on) {
-    static bool gFuxiDispPow = true; __atomic_store_n(&gFuxiDispPow, on, __ATOMIC_RELEASE);
+    __atomic_store_n(&gFuxiDispPow, on, __ATOMIC_RELEASE);
+    thread_wakeup((event_t)&gCpuWakeEv);
 }
