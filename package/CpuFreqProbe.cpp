@@ -254,7 +254,6 @@ bool gHidBoost = true;
 bool gBoostEnabled;
 bool gMemBcmEnabled = true;
 bool gThermalLegacy = false;
-bool gHwThermCapEnabled = true;
 bool gEShedEnabled = true;
 unsigned gGoldShedMode = 1u;
 // fuxi r402 PROBE (fuxi-ctl.py cpu BITS): 1 no core parking, 2 no Gold cap, 4 CPU0-2 at 1344 MHz or more while frames are drawn.
@@ -905,28 +904,6 @@ void governorThread(void *, wait_result_t) {
                 framing ? 1 : 0, (uint32_t)busy[2],
                 d2Clipped ? 1 : 0, d2Stage2Clip ? 1 : 0, d1HotCores,
                 capSnap ? capSnap->pressure_level : 0u, ns);
-        // Direct TSENS emergency ceiling. The pressure/LMH snapshot cap above can stay
-        // non-restrictive while thermal threads catch up during a cold boot storm;
-        // native_thermal_now[] is updated independently and feeds the freq log temps.
-        int32_t hwMaxMc = kThermalNone;
-        if (gHwThermCapEnabled) {
-            for (unsigned tg = 0; tg < 3; ++tg) {
-                const int32_t tv = native_thermal_now[tg];
-                if (tv > 0 && tv < 150000 && (hwMaxMc == kThermalNone || tv > hwMaxMc))
-                    hwMaxMc = tv;
-            }
-        }
-        unsigned hwCapPct = 100u;
-        bool hwUrgent = false;
-        if (gHwThermCapEnabled && hwMaxMc != kThermalNone) {
-            static bool hwHysteresis = false; // enter at 80 C, release at 72 C
-            if (!hwHysteresis && hwMaxMc >= 80000) hwHysteresis = true;
-            else if (hwHysteresis && hwMaxMc <= 72000) hwHysteresis = false;
-            if (hwMaxMc >= 88000) { hwCapPct = 45u; hwUrgent = true; }
-            else if (hwMaxMc >= 84000) { hwCapPct = 55u; hwUrgent = true; }
-            else if (hwMaxMc >= 80000) { hwCapPct = 70u; }
-            else if (hwHysteresis) { hwCapPct = 85u; }
-        }
         for (unsigned d = 0; d < 3; ++d) {
             Window &w = gDomain[d];
             if (!w.va || !(rd32(w.va, kRegEnable) & 1)) {
@@ -1078,18 +1055,6 @@ void governorThread(void *, wait_result_t) {
                     while (want > 0 && l.khz[want] > 844800u && (!gEFloorKHz || l.khz[want - 1] >= gEFloorKHz)) --want;
                     if (want < cur[d]) thermalUrgent = true;
                 }
-            }
-            // Direct TSENS emergency ceiling enforcement (final backstop after all governor caps).
-            if (gHwThermCapEnabled && hwCapPct < 100u && l.count > 0u) {
-                const uint32_t hwNonTurboKHz = l.khz[nonTurboMax];
-                const uint64_t hwCapKHz = (uint64_t)hwNonTurboKHz * hwCapPct / 100ull;
-                if (want > nonTurboMax) want = nonTurboMax;
-                while (want > 0 && l.khz[want] > hwCapKHz) --want;
-                // Keep E-core SPI/IRQ floor, matching the snapshot cap handling.
-                if (d == 0 && gEFloorKHz && hwNonTurboKHz >= 1500000u) {
-                    while (want + 1 < l.count && l.khz[want] < gEFloorKHz) ++want;
-                }
-                if (hwUrgent) thermalUrgent = true; // immediate down-vote, skip 64 ms hold
             }
             if (want > cur[d]) {
                 cur[d] = want; downNs[d] = 0; setLevel(d, want); ++changes[d];
@@ -1270,11 +1235,6 @@ extern "C" void sheng_cpufreq_probe(void) {
     if (boostMaxC < 50) boostMaxC = 50;
     if (boostMaxC > 105) boostMaxC = 105;
     PE_parse_boot_argn("cpufreq-thermal-legacy", &thermalLegacy, sizeof(thermalLegacy));
-    {
-        unsigned hwCapEn = 1u;
-        PE_parse_boot_argn("cpufreq-hwcap", &hwCapEn, sizeof(hwCapEn));
-        gHwThermCapEnabled = (hwCapEn != 0u);
-    }
     PE_parse_boot_argn("cpufreq-e-shed", &eShedEn, sizeof(eShedEn));
     PE_parse_boot_argn("edge-gold-lmh-shed", &goldShedEn, sizeof(goldShedEn));
     PE_parse_boot_argn("cpufreq-d2-shed-turbo", &d2ShedTurbo, sizeof(d2ShedTurbo));
