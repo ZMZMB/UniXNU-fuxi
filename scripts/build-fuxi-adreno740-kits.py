@@ -16,7 +16,10 @@ from kernel_target import TRIPLE
 # Xiaomi 13 (fuxi) production Xiaomi SecureBoot-signed ZAP ELF
 # (from modem / /vendor/firmware_mnt/image/a740_zap.mdt + .b00/.b01/.b02; supplied out-of-band via FUXI_A740_ZAP_MBN).
 FUXI_ZAP_BYTES = 12088
-FUXI_ZAP_SHA256 = '4d6dc27cd353e5833e18c7566e0d7f8d91e2357eb99dac1ff4915d7a581ed587'
+FUXI_ZAP_SHA256S = {
+    '4d6dc27cd353e5833e18c7566e0d7f8d91e2357eb99dac1ff4915d7a581ed587',  # Mrioosts CI-pinned signed ZAP
+    'e940d474f755db3da655fcdd69a24c35d306e588b22121eb1505d7a5c132fe61',  # device ODM dump, boot-verified in V72
+}
 
 c_recipe = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/bsd_init.o.json').read_text().strip().rstrip(','))
 cxx_recipe = json.loads((ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
@@ -108,15 +111,17 @@ embedded = [
     ('_native_adreno_sqe_firmware_image', local / 'qcom/a740_sqe.fw',
      pins['qcom/a740_sqe.fw']['bytes'], pins['qcom/a740_sqe.fw']['sha256'], 'qcom/a740_sqe.fw'),
     ('_native_adreno_zap_image', zap_path,
-     FUXI_ZAP_BYTES, FUXI_ZAP_SHA256, 'fuxi/a740_zap.mbn'),
+     FUXI_ZAP_BYTES, FUXI_ZAP_SHA256S, 'fuxi/a740_zap.mbn'),
 ]
 assembly = ['.section __DATA_CONST,__const']
-for label, path, expected_bytes, expected_sha, desc in embedded:
+for label, path, expected_bytes, expected_shas, desc in embedded:
+    allowed_shas = expected_shas if isinstance(expected_shas, set) else {expected_shas}
     blob = path.read_bytes() if path.is_file() else b''
     actual_sha = hashlib.sha256(blob).hexdigest() if blob else '<missing>'
-    if len(blob) != expected_bytes or actual_sha != expected_sha:
+    if len(blob) != expected_bytes or actual_sha not in allowed_shas:
+        wanted = ', '.join(sorted(allowed_shas))
         sys.exit(f'firmware {desc} at {path} is missing or does not match its pin '
-                 f'(got {len(blob)} bytes sha256={actual_sha}, want {expected_bytes} bytes sha256={expected_sha})')
+                 f'(got {len(blob)} bytes sha256={actual_sha}, want {expected_bytes} bytes sha256 in {wanted})')
     assembly += [
         '.p2align 12', '.globl ' + label, label + ':', '.incbin ' + json.dumps(str(path)), label + '_end:',
         '.p2align 3', '.globl ' + label + '_size', label + '_size:', '.quad ' + label + '_end-' + label,
