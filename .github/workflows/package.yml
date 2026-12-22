@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +54,19 @@ jobs:
         working-directory: UniXNU-fuxi
         run: python3 scripts/apply-fuxi-8g-dram.py ../uefi-fuxi
 
+      - name: select Xcode 26
+        run: |
+          set -euo pipefail
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::No Xcode 26 app found on $(sw_vers -productVersion)"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$XCODE_APP/Contents/Developer"
+          xcode-select -p
+          xcodebuild -version
       - name: tools
         run: |
           if [ "${{ inputs.root_image_only }}" = "true" ]; then
