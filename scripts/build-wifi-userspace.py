@@ -141,23 +141,48 @@ def main():
     if not macos and (DEVICE / 'package/fuxi-logdump.m').is_file():
         sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
         logdump_bin = out / 'bin/fuxi-logdump'
+        # Kerfand tree: fuxi-logdump.m calls fxSensorsStart() (fuxi-sensord.m) and
+        # fxShaderCacheBootCheckStart() (FuxiShaderCacheCheck.m). Compiling only
+        # fuxi-logdump.m leaves those undefined at link time. Kerfand's own
+        # scripts/pack-sensord.sh builds all five sources together with
+        # -DFUXI_SENSORS_ONLY=1 to provide the virtual light-sensor/compass HID
+        # services and the shader-cache boot check. Mirror that exact compile
+        # so the CI-built addon matches his tree (sensor-only, no log relay).
+        pkg = DEVICE / 'package'
         subprocess.run([
             'xcrun', 'clang',
+            '-DFUXI_SENSORS_ONLY=1',
             '-target', 'arm64e-apple-ios27.0',
             '-isysroot', sdk,
             '-O2', '-g0', '-fobjc-arc',
+            '-I' + str(pkg),
             '-framework', 'Foundation',
-            str(DEVICE / 'package/fuxi-logdump.m'),
+            '-framework', 'IOKit',
+            '-weak_framework', 'Metal',
+            str(pkg / 'fuxi-logdump.m'),
+            str(pkg / 'fuxi-sensord.m'),
+            str(pkg / 'FuxiShaderCacheCheck.m'),
+            str(pkg / 'SensorsCompass.c'),
+            str(pkg / 'SensorsFixed.c'),
             '-o', str(logdump_bin),
         ], check=True)
         logdump_bin.chmod(0o755)
         logdump_ent = out / 'logdump-entitlements.plist'
+        # Entitlements from Kerfand's pack-sensord.sh: the virtual HID services
+        # need hid.client.* and locationd.simulation; the Pagani orientation
+        # IOKit user client needs the FuxiSpuClient class.
         logdump_ent.write_bytes(plistlib.dumps({
             'com.apple.private.security.no-container': True,
-            'platform-application': True,
+            'com.apple.private.logging.admin': True,
             'com.apple.private.logging.diagnostic': True,
-            'com.apple.diagnosticd.diagnostic': True,
             'com.apple.private.logging.stream': True,
+            'com.apple.logging.local-store': True,
+            'com.apple.private.hid.client.event-dispatch': True,
+            'com.apple.private.hid.client.event-monitor': True,
+            'com.apple.private.hid.client.service-protected': True,
+            'com.apple.private.hid.client.admin': True,
+            'com.apple.locationd.simulation': True,
+            'com.apple.security.iokit-user-client-class': ['FuxiSpuClient'],
         }))
         subprocess.run([
             'codesign', '--force', '--sign', '-', '--pagesize', '4096',
