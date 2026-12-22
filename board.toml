@@ -140,8 +140,6 @@ kernel_args = [
   "use_contiguous_hint=0",
   "kt_fixed_zones=120",
   "-no_slto_panic",
-  "sched_preemption_disable_debug_mode=0",
-  "interrupt-masked-debug-mode=0",
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
