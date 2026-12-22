@@ -59,6 +59,19 @@ static unsigned fuxiAwdlCh6, fuxiSta24;
 static void fuxiAwdlCoex(int on) {
     __atomic_store_n(&fuxiAwdlCh6, on != 0, __ATOMIC_RELAXED);
 }
+// The pinned Ath12kWifi driver fetched by Mrioosts/UniXNU's build may be an
+// older revision whose nw_abi.h lacks the AWDL coex API. Bind it weakly so this
+// probe compiles against both old and new drivers: when the driver exports the
+// callbacks BT/WiFi coex is fully active; when it does not, coex simply stays
+// inactive (Bluetooth still works) instead of failing the whole kernel build.
+struct fuxi_awdl_events_compat {
+    void (*rx)(const uint8_t *eth, size_t len);
+    void (*state_changed)(const void *status);
+    void (*bt_coex_changed)(int ch6_active);
+    void (*action_rx)(const void *meta, const uint8_t *body, size_t len);
+};
+extern "C" void nw_wifi_awdl_set_events(const fuxi_awdl_events_compat *ev)
+    __attribute__((weak));
 extern "C" bool fuxi_wifi_coex_active(void) {
     return __atomic_load_n(&fuxiAwdlCh6, __ATOMIC_RELAXED) ||
            __atomic_load_n(&fuxiSta24, __ATOMIC_RELAXED);
@@ -1237,8 +1250,10 @@ void wifiStack(volatile uint32_t *m, uint64_t barBytes) {
     const int control = controlStart();
     if (control) native_wifi_logf(3, "wifi: control endpoint registration failed: %d", control);
     const int r = nw_wifi_start(&plat, &board);
-    const nw_wifi_awdl_events events = {nullptr, nullptr, fuxiAwdlCoex, nullptr};
-    if (!r) nw_wifi_awdl_set_events(&events);
+    if (!r && nw_wifi_awdl_set_events) {
+        const fuxi_awdl_events_compat events = {nullptr, nullptr, fuxiAwdlCoex, nullptr};
+        nw_wifi_awdl_set_events(&events);
+    }
     uint64_t nextCoex = 0;
     st[0] = r ? (uint32_t)(0x80000000u | (uint32_t)(-r & 0xffff)) : 21;
     bool netDone = false;
