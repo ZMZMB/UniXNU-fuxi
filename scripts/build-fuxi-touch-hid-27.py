@@ -432,6 +432,41 @@ def main():
 
     # WiFi (Ath12kWifi + the sheng UniXNU-sheng@1dea4c6 board code, boot-arg wifi=5): WifiProbe drives PCIe0, the WCN7850 power and
     # MHI; WifiNet is the iOS network interface, registered late like the brightness service. Ported sources keep sheng's warnings.
+    #
+    # Upstream drift guard: the Ath12kWifi feed pins a freebsd commit in
+    # tools/source-lock.json. When the tracked branch tip moves on, the shallow
+    # clone lands on the new tip and fetch-sources.py's fallback `git fetch <sha>`
+    # cannot reach the stale pinned commit -> "expected X, found Y". Refresh the
+    # pin to the current tip of the same ref before the feed fetch runs. This is
+    # a no-op when the pin is still current, and is scoped to Ath12kWifi feeds.
+    def refresh_ath12k_source_lock():
+        out_root = next((p for p in (ROOT, *ROOT.parents)
+                         if p.name == 'out' and (p / 'feeds').is_dir()), None)
+        if out_root is None:
+            return
+        for lock in sorted((out_root / 'feeds').glob('Ath12kWifi-*/tools/source-lock.json')):
+            try:
+                data = json.loads(lock.read_text())
+            except Exception as exc:
+                print(f'source-lock: unreadable {lock}: {exc}')
+                continue
+            # Only freebsd drifted; keep the linux pin untouched.
+            src = data.get('freebsd')
+            if not isinstance(src, dict) or not src.get('url') or not src.get('ref'):
+                continue
+            try:
+                refs = subprocess.check_output(
+                    ['git', 'ls-remote', src['url'], 'refs/heads/' + src['ref']],
+                    text=True, timeout=180).splitlines()
+                tip = refs[0].split()[0] if refs else None
+                if tip and tip != src.get('commit'):
+                    src['commit'] = tip
+                    lock.write_text(json.dumps(data, indent=2) + '\n')
+                    print(f'source-lock: refreshed freebsd pin {src.get("commit")} -> {tip}')
+            except Exception as exc:
+                print(f'source-lock: freebsd resolve failed (keeping pin): {exc}')
+
+    refresh_ath12k_source_lock()
     wifi_dir = Path(os.environ.get('ATH12K_WIFI_DIR') or ROOT / 'drivers/Ath12kWifi')
     require((wifi_dir / 'include/nw_abi.h').is_file(), f'missing {wifi_dir}/include/nw_abi.h (Ath12kWifi)')
     wifi_inc = ['-I', pkg, '-I', wifi_dir / 'include', '-Wno-error', '-w']
