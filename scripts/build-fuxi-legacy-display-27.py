@@ -735,6 +735,26 @@ try:
     # Use the measured panel period for wake deadlines only. Keep the nominal
     # refresh properties, presentation reports and latch timestamps intact.
     display = adapt_fuxi_legacy_display(legacy_original)
+    # Both the immediate and staged paths call noteSurface. Its only outputs
+    # are diagnostic counters; preparing and walking the first four surfaces
+    # again is redundant with directSlot's pinned IOVA mapping.
+    note_surface = '        noteSurface(surface,memory);'
+    if display.count(note_surface) == 2:
+        display = display.replace(note_surface, '        if(phase1)noteSurface(surface,memory);')
+    # A prepared descriptor has a stable length. Query it once for the page
+    # walk rather than making a virtual call for each 4 KiB page.
+    # Upstream GopFramebuffer pins use either "memory->getLength()" or
+    # "mapMem->getLength()" inside directSlot(); tolerate both, and skip this
+    # optional optimization when neither matches.
+    if '    int directSlot(' in display and '        unsigned count=0;bool ok=true;' in display:
+        walk_start = display.index('        unsigned count=0;bool ok=true;', display.index('    int directSlot('))
+        walk_end = display.index('        const uint32_t iova=ok?', walk_start)
+        walk = display[walk_start:walk_end]
+        for mem_expr in ('memory->getLength()', 'mapMem->getLength()'):
+            if walk.count(mem_expr) == 2:
+                display = (display[:walk_start] + '        const IOByteCount mapLength=' + mem_expr + ';\n'
+                           + walk.replace(mem_expr, 'mapLength') + display[walk_end:])
+                break
     # fuxi-specific diagnostic hooks (notify628 / req630 / trace626) only exist in
     # the fuxi-customized GopFramebuffer; upstream pins (e.g. Kerfand/UniXNU's
     # 53f49cd) lack them. Skip injection cleanly when absent — these are telemetry
@@ -800,7 +820,21 @@ static inline void noteCadence(unsigned k) {
 #endif
         return vsyncInterval;
     }
-    void armLatchTimer(bool initial) {"""),
+    void armLatchTimer(bool initial) {
+        // INTF_1 wakes the work loop and checks CTL_FLUSH itself. Avoid
+        // polling ahead of a fresh hardware edge; keep a one-poll grace
+        // period for IRQ dispatch. A missed edge or still-pending flush
+        // resumes the normal polling path, including its timeout.
+        if(initial && gopHwVblank && gopVsyncPll && gopLatch2Stage && latchTimer &&
+           latchPollAbs && &sheng_dpu_vblank_last_abs && &sheng_dpu_vblank_arm) {
+            const uint64_t edge=sheng_dpu_vblank_last_abs();
+            const uint64_t now=mach_absolute_time(), period=panelWakePeriod();
+            if(edge && now>=edge && now-edge<period) {
+                latchCoarseWake=false;
+                latchTimer->wakeAtTime(edge+period+latchPollAbs);
+                return;
+            }
+        }"""),
         # The 300 us lead frequently missed the panel edge, discarding the
         # anchor and forcing a full refresh of 150 us polling on the next frame.
         ('nanoseconds_to_absolutetime(300000ull,&latchLeadAbs);',
