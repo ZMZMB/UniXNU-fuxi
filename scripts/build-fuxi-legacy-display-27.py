@@ -467,14 +467,14 @@ def adapt_fuxi_legacy_display(source):
             '              directScalerVer,directBootOpMode,directBootScalerOpMode);',
         ),
         (
-            '        for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;}\n'
+            '        for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=effStride&0xffff;}\n'
             '        __asm__ volatile("dsb sy" ::: "memory");\n'
             '        mdp[kCtlFlush/4]=0x3;\n'
             '        __asm__ volatile("dsb sy" ::: "memory");',
             '        programDirectScale(iova!=directBootIova);\n'
             '        for(unsigned i=0;i<directPipeCount;++i) {\n'
             '            mdp[(directPipes[i]+0x14u)/4]=iova+directPipeOffsets[i];\n'
-            '            mdp[(directPipes[i]+0x24u)/4]=stride&0xffffu;\n'
+            '            mdp[(directPipes[i]+0x24u)/4]=effStride&0xffffu;\n'
             '        }\n'
             '        __asm__ volatile("dsb sy" ::: "memory");\n'
             '        mdp[directCtlFlush/4]=directFlushMask;\n'
@@ -735,17 +735,21 @@ try:
     # Use the measured panel period for wake deadlines only. Keep the nominal
     # refresh properties, presentation reports and latch timestamps intact.
     display = adapt_fuxi_legacy_display(legacy_original)
+    # fuxi-specific diagnostic hooks (notify628 / req630 / trace626) only exist in
+    # the fuxi-customized GopFramebuffer; upstream pins (e.g. Kerfand/UniXNU's
+    # 53f49cd) lack them. Skip injection cleanly when absent — these are telemetry
+    # counters only and do not affect display, baseband, thermal or key functionality.
     notify628 = "else native_legacy_frame_info[3]=native_legacy_frame_info[3]+1;"
-    assert display.count(notify628)==1
-    display=display.replace(notify628, """else {
+    if display.count(notify628)==1:
+        display=display.replace(notify628, """else {
             uint64_t ns628=0;
             absolutetime_to_nanoseconds(mach_absolute_time(),&ns628);
             __atomic_store_n(&fuxi_notify628,uint32_t(ns628/1000),__ATOMIC_RELEASE);
             native_legacy_frame_info[3]=native_legacy_frame_info[3]+1;
         }""")
     anchor630 = "addValidated(request);stat(0);noteCadence(1);"
-    assert display.count(anchor630)==1
-    display=display.replace(anchor630, """addValidated(request);stat(0);
+    if display.count(anchor630)==1:
+        display=display.replace(anchor630, """addValidated(request);stat(0);
         if (__atomic_load_n(&fuxi_req_enabled630,__ATOMIC_RELAXED)) {
             auto dest=fuxi_req630[__atomic_load_n(&fuxi_seq626,__ATOMIC_RELAXED)&255];
             dest[0]=validatedCount();
@@ -768,8 +772,8 @@ try:
         }
         noteCadence(1);""")
     marker626 = "static inline void noteCadence(unsigned k) {"
-    assert display.count(marker626) == 1
-    display = display.replace(marker626, """extern "C" {
+    if display.count(marker626) == 1:
+        display = display.replace(marker626, """extern "C" {
 volatile uint32_t fuxi_req630[256][7], fuxi_req_enabled630;
 volatile uint32_t fuxi_trace626[256][5], fuxi_seq626, fuxi_notify628;
 extern volatile uint32_t native_legacy_frame_info[8];
@@ -815,10 +819,14 @@ static inline void noteCadence(unsigned k) {
         ('volatile uint64_t native_legacy_latch_stats[3];', 'volatile uint64_t native_legacy_latch_stats[3]; volatile uint32_t fuxi_ticks563, fuxi_wake565, fuxi_sync572[4];'),
         ('void armVsync() {', 'void armVsync() { __atomic_fetch_add(&fuxi_sync572[0],1u,__ATOMIC_RELAXED); if(vsyncWanted()) __atomic_fetch_add(&fuxi_sync572[1],1u,__ATOMIC_RELAXED);'),
         ('            native_legacy_vsync_notify(this,now,', '            __atomic_fetch_add(&fuxi_sync572[2],1u,__ATOMIC_RELAXED); native_legacy_vsync_notify(this,now,'),
-        ("noteEv('V');native_legacy_vsync_notify", "__atomic_fetch_add(&fuxi_sync572[3],1u,__ATOMIC_RELAXED);__atomic_fetch_add(&fuxi_ticks563,1u,__ATOMIC_RELAXED);noteEv('V');native_legacy_vsync_notify"),
     ):
         require(display.count(old) == 1, 'fuxi panel timing: ' + old)
         display = display.replace(old, new)
+    # Optional fuxi-customized telemetry hook; absent on upstream GopFramebuffer.
+    note_ev = "noteEv('V');native_legacy_vsync_notify"
+    if display.count(note_ev) == 1:
+        display = display.replace(note_ev,
+            "__atomic_fetch_add(&fuxi_sync572[3],1u,__ATOMIC_RELAXED);__atomic_fetch_add(&fuxi_ticks563,1u,__ATOMIC_RELAXED);" + note_ev)
     legacy_cpp.write_text(display)
     print(run(['python3', ROOT / 'scripts/build-arm-driver.py', 'NativeLegacyDisplay'], text=True), end='')
 finally:
